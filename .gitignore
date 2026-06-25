@@ -3,6 +3,9 @@ test.py
 *.session
 *.pkl
 
+# Claude Code local settings
+.claude/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
@@ -154,6 +157,7 @@ activemq-data/
 
 # Environments
 .env
+.env.*
 .envrc
 .venv
 env/

@@ -1,6 +1,4 @@
-"""
-Central settings loaded from environment (and optional `.env` at repo root).
-"""
+"""Central settings loaded from environment (and optional `.env` at repo root)."""
 
 from __future__ import annotations
 
@@ -12,14 +10,23 @@ from urllib.parse import quote_plus
 
 from dotenv import load_dotenv
 
-from score_predictor.bootstrap import repo_root
+
+def _repo_root() -> Path:
+    """Repository root = three levels up from this file (src/score_predictor/config.py)."""
+    return Path(__file__).resolve().parents[2]
+
+
+def _env_name() -> str:
+    """`SCORE_ENV=test` switches to `.env.test`; anything else is prod."""
+    return os.getenv("SCORE_ENV", "prod").lower()
 
 
 def _load_dotenv() -> Path:
-    root = repo_root()
-    env_path = root / ".env"
+    root = _repo_root()
+    filename = ".env.test" if _env_name() == "test" else ".env"
+    env_path = root / filename
     if env_path.is_file():
-        load_dotenv(env_path)
+        load_dotenv(env_path, override=True)
     else:
         load_dotenv()
     return root
@@ -28,6 +35,7 @@ def _load_dotenv() -> Path:
 @dataclass(frozen=True)
 class Settings:
     repo_root: Path
+    is_test: bool
 
     db_user: str
     db_password: str
@@ -37,16 +45,16 @@ class Settings:
 
     sstats_base_url: str
 
-    # Form-based API model (CSV history + sklearn artifacts)
+    # Form-based API model (CSV history + sklearn artifacts).
     form_model_path: Path
     form_matches_history_csv: Path
 
-    # Worker: Glicko + threshold RF artifacts (under repo root by default)
+    # Worker: Glicko + threshold RF artifacts.
     glicko_rf_model_path: Path
     rf_thresholds_model_path: Path
     glicko_home_advantage: float
 
-    # ML training scripts
+    # ML training scripts.
     ml_train_cutoff_date: str
     default_dataset_csv: Path
 
@@ -61,21 +69,17 @@ class Settings:
 def get_settings() -> Settings:
     root = _load_dotenv()
 
-    db_password = os.getenv("DB_PASSWORD", "")
-    db_host = os.getenv("DB_HOST", "localhost")
-    if not db_password and db_host not in ("localhost", "127.0.0.1"):
-        # Allow local dev without .env; require explicit empty only for non-local
-        pass
-
     return Settings(
         repo_root=root,
+        is_test=(_env_name() == "test"),
         db_user=os.getenv("DB_USER", "postgres"),
-        db_password=db_password,
-        db_host=db_host,
+        db_password=os.getenv("DB_PASSWORD", ""),
+        db_host=os.getenv("DB_HOST", "localhost"),
         db_port=int(os.getenv("DB_PORT", "5432")),
         db_name=os.getenv("DB_NAME", "DbScore"),
         sstats_base_url=os.getenv("SSTATS_BASE_URL", "https://api.sstats.net").rstrip("/"),
-        form_model_path=root / os.getenv("FORM_MODEL_PATH", "Trained models/random_forest_20260226_134721.pkl"),
+        form_model_path=root
+        / os.getenv("FORM_MODEL_PATH", "Trained models/random_forest_20260226_134721.pkl"),
         form_matches_history_csv=root
         / os.getenv("FORM_MATCHES_HISTORY_CSV", "Datasets/RUS_default.csv"),
         glicko_rf_model_path=root
@@ -96,7 +100,7 @@ def get_settings() -> Settings:
 
 
 def training_sql_glicko(cutoff_date: str | None = None) -> str:
-    """SQL used by ML Core Glicko scripts; cutoff limits rows for temporal validity."""
+    """SQL used by ML experiments; cutoff limits rows for temporal validity."""
     settings = get_settings()
     cutoff = cutoff_date or settings.ml_train_cutoff_date
     return (
