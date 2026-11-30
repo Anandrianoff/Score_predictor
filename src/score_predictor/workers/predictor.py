@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 
 from score_predictor.config import get_settings
 from score_predictor.data import models as DataModels
+from score_predictor.ml.features.glicko_match import build_match_features
 from score_predictor.ml.models.threshold_classifier import ThresholdRFClassifier
 from score_predictor.utils import team_stats as utils
 
@@ -80,31 +81,9 @@ def update_prediction(today=None):
     with Session() as session:
         today_matches = DataModels.get_matches_by_date(session, today)
         for match in today_matches:
-            psch = float(match.psch) if match.psch is not None else np.nan
-            pscd = float(match.pscd) if match.pscd is not None else np.nan
-            psca = float(match.psca) if match.psca is not None else np.nan
-
-            match_parameters_prepared = {
-                "psch": psch,
-                "pscd": pscd,
-                "psca": psca,
-                "glicko_home_rating": match.glicko_home_rating + home_advantage,
-                "glicko_home_rd": match.glicko_home_rd,
-                "glicko_home_vol": match.glicko_home_vol,
-                "glicko_away_rating": match.glicko_away_rating,
-                "glicko_away_rd": match.glicko_away_rd,
-                "glicko_away_vol": match.glicko_away_vol,
-                "rating_diff": match.glicko_home_rating - match.glicko_away_rating,
-                "rating_sum": match.glicko_home_rating + match.glicko_away_rating,
-                "rating_ratio": match.glicko_home_rating / (match.glicko_away_rating + 1e-6),
-                "home_rd_inv": 1 / (match.glicko_home_rd + 1e-6),
-                "away_rd_inv": 1 / (match.glicko_away_rd + 1e-6),
-                "rd_diff": match.glicko_home_rd - match.glicko_away_rd,
-                "rating_vs_bookie": (match.psch if match.psch is not None else 0)
-                - (1 / (1 + 10 ** ((match.glicko_away_rating - match.glicko_home_rating) / 400))),
-            }
-
-            features_df = pd.DataFrame([match_parameters_prepared])
+            features_df = build_match_features(
+                match, match.glicko_home_rating, home_advantage=home_advantage
+            )
 
             # Основное предсказание (ThresholdRFClassifier).
             rft_features_scaled = rft_scaler.transform(features_df)
