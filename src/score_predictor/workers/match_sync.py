@@ -100,6 +100,8 @@ def _apply_odds_to_match(match_to_update: DataModels.Match, match_response: dict
 
 
 def _apply_match_common_fields(match_to_update: DataModels.Match, match_response: dict[str, Any]) -> None:
+    # TODO 04_05: after the first production release, handle rescheduling and
+    # cancellation with the saved forecast and virtual bet before updating kickoff.
     match_to_update.start_match = _parse_api_datetime(match_response.get("date"))
     match_to_update.home_goals = match_response.get("homeFTResult")
     match_to_update.away_goals = match_response.get("awayFTResult")
