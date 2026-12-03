@@ -32,7 +32,8 @@ import joblib
 from score_predictor.ml.models.threshold_classifier import ThresholdRFClassifier
 
 db_path = 'postgresql+psycopg2://postgres:1234@localhost:5432/DbScore'
-sql = "select t_h.team_name as Home, t_a.team_name as Away, start_match ::timestamp::date as date, home_goals as HG, away_goals as AG, psch as PSCH, pscd as PSCD,psca as PSCA,winner,glicko_home_rating,glicko_home_rd,glicko_home_vol,glicko_away_rating,glicko_away_rd,glicko_away_vol from matches join teams as t_h on home_team = t_h.team_id join teams as t_a on away_team=t_a.team_id where glicko_home_rd > 0 and start_match < '2026-03-03' order by start_match asc"
+# sql = "select t_h.team_name as Home, t_a.team_name as Away, start_match ::timestamp::date as date, home_goals as HG, away_goals as AG, psch as PSCH, pscd as PSCD,psca as PSCA,winner,glicko_home_rating as glicko_home_rating,glicko_home_rd as glicko_home_rd,glicko_home_vol as glicko_home_vol,glicko_away_rating as glicko_away_rating,glicko_away_rd as glicko_away_rd,glicko_away_vol as glicko_away_vol from matches join teams as t_h on home_team = t_h.team_id join teams as t_a on away_team=t_a.team_id where glicko_home_rd > 0 and start_match > '2022-01-01' order by start_match asc"
+sql = "select t_h.team_name as Home, t_a.team_name as Away, start_match ::timestamp::date as date, home_goals as HG, away_goals as AG, psch as PSCH, pscd as PSCD,psca as PSCA,winner,glicko_home_rating_v2 as glicko_home_rating,glicko_home_rd_v2 as glicko_home_rd,glicko_home_vol_v2 as glicko_home_vol,glicko_away_rating_v2 as glicko_away_rating,glicko_away_rd_v2 as glicko_away_rd,glicko_away_vol_v2 as glicko_away_vol from matches join teams as t_h on home_team = t_h.team_id join teams as t_a on away_team=t_a.team_id where glicko_home_rd > 0 order by start_match asc"
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 engine = create_engine(db_path)
@@ -64,7 +65,7 @@ def create_features(df):
         psca = row.get('psca', np.nan)
         
         # Преимущество домашней команды будем добавлять к рейтингу домашней команды при расчете признаков, чтобы модель могла его учитывать
-        home_advantage = 10  # Можно экспериментировать с этим значением
+        home_advantage = 15  # Можно экспериментировать с этим значением
         
         feature_row = {
             # Преимущество домашней команды
@@ -588,11 +589,11 @@ best_thresholds = find_tresholds(data, feature_columns, target_column, test_size
 print(type(best_thresholds))
 
 
-# Подбор гиперпараметров (опционально)
+# # Подбор гиперпараметров (опционально)
 # print("\n🔍 Подбор гиперпараметров...")
 # best_params = optimize_hyperparameters(data, feature_columns, target_column)
 
-# Кросс-валидация
+# # Кросс-валидация
 # print("\n📊 Запуск K-Fold кросс-валидации...")
 # cv_results, importance_df, scaler_cv = train_with_stratified_kfold(
 #     data, feature_columns, target_column, n_splits=5, best_thresholds=best_thresholds
