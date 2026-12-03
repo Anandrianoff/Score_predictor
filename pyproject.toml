@@ -10,6 +10,10 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.scripts]
+score-bot = "score_predictor.bot.main:run"
+score-api = "score_predictor.api.app:run"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -19,4 +23,4 @@ pythonpath = ["src"]
 
 [tool.ruff]
 line-length = 120
-src = ["src", "tests", "DataManager", "Utils", "ludobot", "API core", "ML Core"]
+src = ["src", "tests"]

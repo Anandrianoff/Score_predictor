@@ -1,3 +1,41 @@
+-- ============================================================
+-- PENDING ON PROD — миграции для шага 4 (BankrollManager).
+-- Выполнить ВРУЧНУЮ на проде после удаления старых ставок и транзакций:
+--   DELETE FROM transactions;
+--   DELETE FROM bets;
+-- ============================================================
+
+-- 1) bet_id становится nullable (для депозитов, не связанных со ставкой)
+ALTER TABLE transactions ALTER COLUMN bet_id DROP NOT NULL;
+
+-- 2) Новый enum типов транзакций
+CREATE TYPE transactiontype AS ENUM ('bet', 'settle', 'deposit');
+
+-- 3) Колонка type для классификации транзакций
+ALTER TABLE transactions ADD COLUMN type transactiontype NOT NULL;
+
+-- 4) Баланс становится derived (SUM(amount)), хранить snapshot больше не нужно
+ALTER TABLE transactions DROP COLUMN bankroll;
+
+-- 5) Колонка predict_proba у matches (нужна основной модели; nullable, безопасно)
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS predict_proba DOUBLE PRECISION;
+
+-- ============================================================
+-- [GLICKO V2 EXPERIMENT] Локальный расчёт Glicko-2 рейтингов.
+-- 6 новых nullable-колонок для своей шкалы рейтингов, чтобы сравнить с sstats.
+-- После эксперимента — удалить либо ненужные _v2, либо оригинальные glicko_* колонки.
+-- ============================================================
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_home_rating_v2 DOUBLE PRECISION;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_home_rd_v2 DOUBLE PRECISION;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_home_vol_v2 DOUBLE PRECISION;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_away_rating_v2 DOUBLE PRECISION;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_away_rd_v2 DOUBLE PRECISION;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_away_vol_v2 DOUBLE PRECISION;
+
+-- ============================================================
+-- ВЫПОЛНЕНО НА ПРОДЕ — старые миграции
+-- ============================================================
+
 Добавление таблицы для сравнения моделей
 
 CREATE TABLE predictions_all_models (
@@ -13,15 +51,3 @@ CREATE TABLE predictions_all_models (
         REFERENCES matches(match_id)
         ON DELETE CASCADE
 );
-
-Добавление Таблицы с транзакциями и добавление критерия келли для ставок
-
-ALTER TABLE bets ADD COLUMN kelly_criterion DOUBLE PRECISION;
-CREATE TABLE transactions (
-  id SERIAL PRIMARY KEY,
-  date_time TIMESTAMP NOT NULL,
-  amount DOUBLE PRECISION NOT NULL,
-  bankroll DOUBLE PRECISION NOT NULL,
-  bet_id INTEGER NOT NULL REFERENCES bets(bet_id)
-);
-ALTER TABLE matches ADD COLUMN predict_proba DOUBLE PRECISION;
