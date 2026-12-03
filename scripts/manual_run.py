@@ -1,17 +1,16 @@
 """Manual entrypoint for running individual pipeline steps.
 
 Usage:
-    py scripts/manual_run.py <command> [--date YYYY-MM-DD] [--amount N] [--test]
+    py scripts/manual_run.py <command> --date YYYY-MM-DD [--test]
 
 Commands:
     sync     — fetch matches for the date from sstats API into the DB
-    predict  — run all models on matches in the DB for the date
-    bets     — place Kelly-sized bets for the date using current bankroll
-    settle   — update bet results and write settle transactions
+    predict  — run the configured prediction mode for the date
+    bets     — place fixed virtual bets for the date
+    settle   — update the results and profit of virtual bets
     daily    — send the daily Telegram/VK report for the date
     weekly   — send the weekly Telegram/VK report ending on the date
     full     — sync → predict → bets → settle(yesterday) → daily, all for one date
-    deposit  — add funds to the bankroll (requires --amount)
 
 The --test flag switches DB and channels to the test environment (.env.test).
 Without --test the script writes to production.
@@ -64,8 +63,8 @@ def main() -> int:
     if args.command != "deposit" and args.date is None:
         print(f"--date is required for command '{args.command}'", file=sys.stderr)
         return 2
-    if args.command == "deposit" and args.amount is None:
-        print("--amount is required for command 'deposit'", file=sys.stderr)
+    if args.command == "deposit":
+        print("Bankroll deposits are disabled in V1.", file=sys.stderr)
         return 2
 
     if args.test:
@@ -96,23 +95,12 @@ def main() -> int:
         daily_send,
         weekly_send,
     )
-    from score_predictor.data import manager as DataManager
-    from score_predictor.data.bankroll import BankrollManager
     from score_predictor.workers.bets import (
         make_bets_for_date,
         settle_bets_for_date,
     )
     from score_predictor.workers.match_sync import sync_matches_for_date
     from score_predictor.workers.predictor import update_prediction
-
-    if args.command == "deposit":
-        with DataManager.Session() as session:
-            bm = BankrollManager(session)
-            bm.deposit(args.amount)
-            session.commit()
-            log.info("Balance after deposit: %.2f", bm.get_balance())
-        log.info("Done.")
-        return 0
 
     date_str = args.date.strftime("%Y-%m-%d")
     yesterday = args.date - timedelta(days=1)

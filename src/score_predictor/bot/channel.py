@@ -16,7 +16,7 @@ from score_predictor.config import get_settings
 from score_predictor.data import models as DataModels
 from score_predictor.data.api_models import BetResultsDTO
 from score_predictor.data.manager import get_bet_results_by_date, get_matches_by_date
-from score_predictor.workers.bets import make_bets_for_date, settle_bets_for_date
+from score_predictor.workers.bets import FIXED_BET_AMOUNT, make_bets_for_date, settle_bets_for_date
 
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,7 @@ load_dotenv()
 CHANNEL_ID = os.getenv("CHANNEL_ID")
 VK_TOKEN = os.getenv("TOKEN_VK")
 GROUP_ID = os.getenv("VK_GROUP_ID")
-bet_size = 1000
+bet_size = FIXED_BET_AMOUNT
 VK_ADMIN_ID = os.getenv("VK_ADMIN_ID")
 
 
@@ -113,17 +113,16 @@ async def form_daily_message(send_date=None) -> str:
             if m.start_match is None:
                 continue
             message += f"{matches_count}. {m.home_team_name_rus} — {m.away_team_name_rus} ({m.start_match:%H:%M})\n"
-            message += (
-                f"Предполагаемый победитель: "
-                f"{_format_result(m.home_team_name_rus, m.away_team_name_rus, m.winner_predict)}\n"
-            )
-            if m.odd is not None:
-                message += f"Ставка {bet_size} с коэффициентом ({m.odd:.2f})\n\n"
-            else:
+            if m.winner_predict is not None:
                 message += (
-                    f"Ставка {bet_size} на "
-                    f"{_format_result(m.home_team_name_rus, m.away_team_name_rus, m.winner_predict)}\n\n"
+                    f"Прогноз: {_format_result(m.home_team_name_rus, m.away_team_name_rus, m.winner_predict)}\n"
                 )
+            else:
+                message += "Прогноз недоступен\n"
+            if m.bet_amount is not None and m.bet_odds is not None:
+                message += f"Виртуальная ставка: {m.bet_amount:g} с коэффициентом {m.bet_odds:.2f}\n\n"
+            else:
+                message += "Ставка пропущена\n\n"
             matches_count += 1
 
     if len(yesterday_matches) > 0:
@@ -138,20 +137,18 @@ async def form_daily_message(send_date=None) -> str:
             message += f"{matches_count}. {m.home_team_name_rus} — {m.away_team_name_rus}\n"
             if m.home_goals is not None and m.away_goals is not None:
                 message += f"Счёт: {m.home_goals}:{m.away_goals}\n"
-            profit = 0
-            if m.winner_predict == m.winner_fact:
-                message += "Ставка зашла\n"
-                # ЭТОТ ХАРДКОД НАДО ОБЯЗАТЕЛЬНО ПЕРЕДЕЛАТЬ
-                if m.odd is not None:
-                    profit = m.odd * bet_size
+            if m.bet_amount is None:
+                message += "Ставка пропущена\n\n"
+            elif m.bet_profit is None:
+                message += "Ставка ещё не рассчитана\n\n"
             else:
-                message += "Ставка не зашла\n"
-            total_profit = total_profit + profit - bet_size
-            total_spent += bet_size
-            odd_s = f"{m.odd:.2f}" if m.odd is not None else "—"
-            message += f"Выигрыш: {profit} (коэффициент {odd_s})\n\n"
+                total_profit += m.bet_profit
+                total_spent += m.bet_amount
+                message += f"Результат виртуальной ставки: {m.bet_profit:+g}\n\n"
             matches_count += 1
-        if total_profit >= 0:
+        if total_spent == 0:
+            message += "ИТОГ ДНЯ: ROI не рассчитан, оборот 0"
+        elif total_profit >= 0:
             message += f"✅ ИТОГ ДНЯ: прибыль {total_profit} (ROI {total_profit / total_spent:.2%})"
         else:
             message += f"❌ ИТОГ ДНЯ: убыток {-total_profit} (ROI {total_profit / total_spent:.2%})"
@@ -197,15 +194,17 @@ async def weekly_send(week_date=None):
             logger.error(f"Failed to send message to VK: {e}")
 
 
-async def build_weekly_stats(bets_result: BetResultsDTO):
-    if bets_result.matches_count == 0:
+async def build_weekly_stats(bets_result: BetResultsDTO | None):
+    if bets_result is None or bets_result.matches_count == 0:
         return None
     message = "📊 Статистика ставок за прошедшую неделю:\n"
     message += f"Всего ставок: {bets_result.matches_count}\n"
     message += f"Угадано: {bets_result.guess_matches}\n"
     message += f"Не угадано: {bets_result.not_guess_matches}\n"
     message += f"Потрачено: {bets_result.bet_amount}\n"
-    if bets_result.bet_profit >= 0:
+    if bets_result.bet_amount == 0:
+        message += "ROI не рассчитан, оборот 0"
+    elif bets_result.bet_profit >= 0:
         message += (
             f"Прибыль: {bets_result.bet_profit} "
             f"(ROI {bets_result.bet_profit / bets_result.bet_amount:.2%})"

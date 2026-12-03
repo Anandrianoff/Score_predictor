@@ -183,6 +183,12 @@ def get_matches_by_date(date) -> MatchesResponse:
                     filled_match.odd = match.pscd
                 elif match.predicted_score == DataModels.MatchResult.away:
                     filled_match.odd = match.psca
+                bets = DataModels.get_bets_by_match_id(session, match.match_id)
+                if bets:
+                    bet = min(bets, key=lambda item: item.bet_id)
+                    filled_match.bet_amount = bet.bet_amount
+                    filled_match.bet_odds = bet.bet_odds
+                    filled_match.bet_profit = bet.bet_profit
                 print(f"filled_match: {filled_match.__dict__}")
                 matches_response.matches.append(filled_match)
     return matches_response
@@ -207,6 +213,8 @@ def get_bet_results_by_date(start_date: Optional[datetime] = None, end_date: Opt
                 bets = DataModels.get_bets_by_match_id(session, match.match_id)
                 if bets:
                     for bet in bets:
+                        if bet.bet_result is None or bet.bet_profit is None:
+                            continue
                         bet_results.matches_count += 1
                         print(f"{match.match_id}, {bet.bet_type}, {bet.bet_result}")
                         bet_results.bet_amount += bet.bet_amount

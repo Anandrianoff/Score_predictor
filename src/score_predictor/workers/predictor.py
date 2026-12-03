@@ -71,6 +71,9 @@ def load_model(model_path):
 def update_prediction(today=None):
     today = today or (datetime.now().strftime("%Y-%m-%d"))
     rf_model_artifacts = load_model(random_forest_model_name)
+    if rf_model_artifacts.get("model_name") == "glicko_rf_v2":
+        return _update_glicko_rf_v2(today, rf_model_artifacts)
+
     rf_model = rf_model_artifacts.get("model")
     rf_scaler = rf_model_artifacts.get("scaler")
     rf_label_encoder = rf_model_artifacts.get("label_encoder")
@@ -125,6 +128,43 @@ def update_prediction(today=None):
                 Path(random_forest_model_name).name,
                 rf_prediction,
             )
+            session.commit()
+
+
+def _update_glicko_rf_v2(today, artifacts):
+    model = artifacts["model"]
+    scaler = artifacts["scaler"]
+    label_encoder = artifacts["label_encoder"]
+    feature_columns = artifacts["feature_columns"]
+    rating_bonus = artifacts["home_advantage"]
+    with Session() as session:
+        for match in DataModels.get_matches_by_date(session, today):
+            ratings = (
+                match.glicko_home_rating, match.glicko_away_rating,
+                match.glicko_home_rd, match.glicko_away_rd,
+            )
+            if any(value is None for value in ratings):
+                logger.info("Skipping match %s with missing Glicko ratings", match.match_id)
+                continue
+
+            # V2 applies the home advantage before deriving rating differences and ratios.
+            features = build_match_features(match, match.glicko_home_rating + rating_bonus)
+            inputs = features[feature_columns].to_numpy(dtype=float)
+            if not np.isfinite(inputs).all():
+                logger.info("Skipping match %s with incomplete prediction features", match.match_id)
+                continue
+
+            probabilities = model.predict_proba(scaler.transform(inputs))[0]
+            best_index = int(np.argmax(probabilities))
+            outcome = label_encoder.inverse_transform([model.classes_[best_index]])[0]
+            match.predicted_score = DataModels.MatchResult[outcome]
+            match.predict_proba = float(probabilities[best_index])
+            session.add(DataModels.Predictions_all_models(
+                match_id=match.match_id,
+                is_main_model=True,
+                model_name=Path(random_forest_model_name).name,
+                predicted_result=match.predicted_score,
+            ))
             session.commit()
 
 
