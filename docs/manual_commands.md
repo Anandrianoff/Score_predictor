@@ -39,11 +39,22 @@ pip install -e .
 
 Установите зависимости из `requirements.txt` и пакет командой `pip install -e .`. Для запуска нужны существующая локальная PostgreSQL-база `DbScore_test` и сохранённая модель Glicko Random Forest в файле `Trained models/Trained modelsrandom_forest_20260304_201754.pkl`.
 
+Скрипт подключается к `127.0.0.1:5432` как `postgres`. При необходимости задайте `SCORE_DEV_DB_USER` и `SCORE_DEV_DB_PORT` в том же сеансе PowerShell. Если PostgreSQL запрашивает пароль, введите пароль локального пользователя через скрытый запрос. Если `SCORE_DEV_DB_PASSWORD` уже задана или настроен стандартный файл паролей PostgreSQL, пропустите этот блок.
+
 ```powershell
+$scoreDevPassword = Read-Host 'Пароль локальной PostgreSQL' -AsSecureString
+$env:SCORE_DEV_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $scoreDevPassword).Password
+```
+
+Перед запуском установите UTF-8 для вывода Python и PowerShell. Это нужно для кириллицы и символов в прогнозе, в том числе при перенаправлении вывода.
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 py scripts/dev_predict.py
 ```
 
-Скрипт подключается к `127.0.0.1:5432` как `postgres`. При необходимости задайте `SCORE_DEV_DB_USER` и `SCORE_DEV_DB_PORT`. Пароль можно передать через `SCORE_DEV_DB_PASSWORD` или стандартный файл паролей PostgreSQL. `SCORE_DEV_DB_HOST` принимает `127.0.0.1` или `localhost`, а `SCORE_DEV_DB_NAME` допускает только `DbScore_test`. Dev использует эти параметры независимо от `SCORE_ENV` и файлов `.env` и `.env.test`.
+`SCORE_DEV_DB_HOST` принимает `127.0.0.1` или `localhost`, а `SCORE_DEV_DB_NAME` допускает только `DbScore_test`. Dev использует эти параметры независимо от `SCORE_ENV` и файлов `.env` и `.env.test`.
 
 Скрипт выбирает последнюю календарную дату из `matches.start_match` по Москве и пересчитывает прогноз для каждого матча этого дня, включая сыгранные матчи и матчи с сохранённым прогнозом. Подключение открывается в режиме чтения. Сообщение с прогнозами выводится в stdout, журнал работы в stderr. Для запуска достаточно локальной БД и модели. Токены Telegram, VK и sstats не требуются.
 
