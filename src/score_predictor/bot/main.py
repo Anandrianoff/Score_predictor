@@ -18,7 +18,6 @@ from score_predictor.bot.channel import (
     weekly_send,
 )
 from score_predictor.bot.create_bot import bot, dp
-from score_predictor.bot.handlers import router
 from score_predictor.workers.match_sync import sync_matches_for_date
 from score_predictor.workers.predictor import update_prediction
 
@@ -41,7 +40,6 @@ async def main():
     scheduler.add_job(weekly_send, trigger="cron", day_of_week="tue", hour="11", minute="30")
     scheduler.start()
 
-    dp.include_router(router)
     await dp.start_polling(bot)
 
 
