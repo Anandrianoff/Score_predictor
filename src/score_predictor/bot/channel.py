@@ -4,15 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
-import random
 from datetime import date, datetime, timedelta
 
-import requests
-from dotenv import load_dotenv
 
-from score_predictor.bot.create_bot import bot
-from score_predictor.config import get_settings
 from score_predictor.data import models as DataModels
 from score_predictor.data.api_models import BetResultsDTO
 from score_predictor.data.manager import get_bet_results_by_date, get_matches_by_date
@@ -21,12 +15,7 @@ from score_predictor.workers.bets import FIXED_BET_AMOUNT, make_bets_for_date, s
 
 logger = logging.getLogger(__name__)
 
-load_dotenv()
-CHANNEL_ID = os.getenv("CHANNEL_ID")
-VK_TOKEN = os.getenv("TOKEN_VK")
-GROUP_ID = os.getenv("VK_GROUP_ID")
 bet_size = FIXED_BET_AMOUNT
-VK_ADMIN_ID = os.getenv("VK_ADMIN_ID")
 
 
 def _as_date(d):
@@ -50,42 +39,6 @@ def _format_result(home_team_name, away_team_name, result):
     if result == DataModels.MatchResult.draw:
         return "ничья"
     return away_team_name
-
-
-async def send_start_message():
-    if get_settings().is_test:
-        logger.info("Skipping VK start message (test mode)")
-        return None
-    logger.info("Sending start message to VK")
-    url = "https://api.vk.com/method/messages.send"
-    message = "Стартую бота для вк"
-    params = {
-        "user_id": VK_ADMIN_ID,
-        "random_id": random.randint(1, 2_147_483_647),
-        "message": message,
-        "access_token": VK_TOKEN,
-        "v": "5.199",
-    }
-    response = requests.get(url, params=params, timeout=20)
-    logger.info(f"VK API response for start message: {response.status_code} {response.text}")
-    return response.json()
-
-
-async def send_message_to_vk(message: str):
-    if get_settings().is_test:
-        logger.info("Skipping VK message (test mode)")
-        return
-    url = "https://api.vk.com/method/wall.post"
-    params = {
-        "owner_id": GROUP_ID,
-        "message": message,
-        "from_group": 1,
-        "access_token": VK_TOKEN,
-        "v": "5.199",
-    }
-    logger.info(f"Sending message to VK, to URL: {url}")
-    response = requests.get(url, params=params)
-    logger.info(f"VK API response: {response.status_code} {response.text}")
 
 
 async def make_bets_for_day(bets_date=None) -> None:
@@ -156,20 +109,18 @@ async def form_daily_message(send_date=None) -> str:
     return message
 
 
-async def daily_send(send_date=None) -> None:
-    # Side-effects (make bets / update yesterday) are scheduled in `score_predictor.bot.main`.
+async def _deliver(message, delivery):
+    if not message:
+        print("No matches to report.")
+    elif delivery is None:
+        print(message)
+    else:
+        await delivery.send(message)
+
+
+async def daily_send(send_date=None, *, delivery=None):
     message = await form_daily_message(send_date=send_date or date.today())
-    message = message.strip()
-    if message:
-        try:
-            logger.info(f"Sending daily message to Telegram: {message}")
-            await bot.send_message(CHANNEL_ID, message)
-        except Exception as e:
-            logger.error(f"Failed to send message to Telegram: {e}")
-        try:
-            await send_message_to_vk(message)
-        except Exception as e:
-            logger.error(f"Failed to send message to VK: {e}")
+    await _deliver(message.strip(), delivery)
 
 
 async def get_matches(match_date):
@@ -177,21 +128,11 @@ async def get_matches(match_date):
     return matches_result.matches
 
 
-async def weekly_send(week_date=None):
+async def weekly_send(week_date=None, *, delivery=None):
     today = week_date or date.today()
     start = _as_date(today) - timedelta(days=7)
     bets = get_bet_results_by_date(start, today)
-    message = await build_weekly_stats(bets)
-    if message:
-        try:
-            logger.info(f"Sending weekly message to Telegram: {message}")
-            await bot.send_message(CHANNEL_ID, message)
-        except Exception as e:
-            logger.error(f"Failed to send message to Telegram: {e}")
-        try:
-            await send_message_to_vk(message)
-        except Exception as e:
-            logger.error(f"Failed to send message to VK: {e}")
+    await _deliver(await build_weekly_stats(bets), delivery)
 
 
 async def build_weekly_stats(bets_result: BetResultsDTO | None):

@@ -1,128 +1,53 @@
-"""Backfill historical match data into the DB for model training.
-
-Walks a date range day-by-day and calls `sync_matches_for_date(day)` for each.
-That function is idempotent: it upserts by `match_api_id`, so re-running the
-backfill over the same window is safe and simply refreshes existing rows
-(scores, closing odds, glicko ratings).
-
-For each match the following fields end up in the DB — enough to train
-glicko_rf_v3 / glicko_rf_v2 (see `ml/experiments/`):
-  - start_match, season, home_team, away_team
-  - home_goals, away_goals, winner
-  - psch, pscd, psca       (closing odds — pulled from /Games/list)
-  - glicko_home_rating / rd / vol
-  - glicko_away_rating / rd / vol
-
-USAGE
------
-1) Get target DB right.
-   For test sandbox:
-       $env:SCORE_ENV = "test"        (PowerShell)
-       export SCORE_ENV=test          (bash)
-   Or pass `--test` to the script — it does the same.
-   Without --test the script writes to the production DB.
-
-2) Run with a date range:
-       py scripts/backfill_history.py --from 2024-08-01 --to 2024-12-31
-       py scripts/backfill_history.py --from 2026-05-15 --to 2026-05-18 --test
-       py scripts/backfill_history.py --from 2024-08-01 --to 2025-06-01 --sleep 0.5
-
-Arguments:
-   --from YYYY-MM-DD   first day to include (required)
-   --to   YYYY-MM-DD   last  day to include — inclusive (required)
-   --sleep SECONDS     pause between days to avoid API rate-limit. Default 1.5.
-                       sstats accepts ~1 req/sec without throttling.
-   --test              use .env.test and the test DB.
-
-The script prints a one-line summary per day and a final total.
-Safe to interrupt (Ctrl-C) — already-committed days stay in the DB.
-"""
-
-from __future__ import annotations
+"""Check and optionally accept a complete historical match range atomically."""
 
 import argparse
 import logging
-import os
-import sys
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
+from uuid import uuid4
+
+from score_predictor.isolation import add_mode, cli_profile, guarded
 
 
-def _parse_date(s: str) -> date:
-    return datetime.strptime(s, "%Y-%m-%d").date()
+@guarded
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_mode(parser)
+    parser.add_argument("--from", dest="first", required=True, type=date.fromisoformat)
+    parser.add_argument("--to", dest="last", required=True, type=date.fromisoformat)
+    parser.add_argument("--sleep", type=float, default=1.5)
+    parser.add_argument("--accept-history", action="store_true", help="Persist a verified package on main TEST")
+    args = parser.parse_args()
+    selected = cli_profile(args, "backfill", modes=("test", "prod"))
+    if args.first > args.last or args.sleep < 0:
+        selected.fail("range", "expected an ascending date range and a nonnegative delay")
+    if args.accept_history and selected.mode != "test":
+        selected.fail("--accept-history", "this confirmation is for the main TEST history")
+    if args.last >= date.today():
+        selected.fail("--to", "historical backfill requires a completed date range")
+    selected.check_database()
+    selected.check_sstats()
 
-
-def _build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Backfill historical matches for model training.")
-    p.add_argument("--from", dest="date_from", required=True, type=_parse_date,
-                   help="First day (inclusive), YYYY-MM-DD.")
-    p.add_argument("--to", dest="date_to", required=True, type=_parse_date,
-                   help="Last day (inclusive), YYYY-MM-DD.")
-    p.add_argument("--sleep", type=float, default=1.5,
-                   help="Seconds to sleep between days. Default 1.5.")
-    p.add_argument("--test", action="store_true",
-                   help="Use test environment (.env.test, test DB).")
-    return p
-
-
-def main() -> int:
-    args = _build_parser().parse_args()
-
-    if args.date_from > args.date_to:
-        print("--from must be <= --to", file=sys.stderr)
-        return 2
-
-    if args.test:
-        os.environ["SCORE_ENV"] = "test"
-
-    # Import AFTER setting SCORE_ENV so the engine binds to the right DB.
-    from score_predictor.config import get_settings
+    from score_predictor.data.connection import operation_transaction, verify_database
     from score_predictor.workers.match_sync import sync_matches_for_date
 
-    settings = get_settings()
-
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    log = logging.getLogger("backfill")
-    log.info(
-        "Mode: %s | DB: %s | range: %s .. %s | sleep: %.2fs",
-        "TEST" if settings.is_test else "PROD",
-        settings.db_name,
-        args.date_from,
-        args.date_to,
-        args.sleep,
-    )
-
-    total_days = (args.date_to - args.date_from).days + 1
-    total_matches = 0
-    failed_days: list[date] = []
-
-    day = args.date_from
-    for i in range(total_days):
-        try:
-            count = sync_matches_for_date(day)
-            total_matches += count
-            log.info("[%d/%d] %s — %d matches", i + 1, total_days, day, count)
-        except Exception as e:
-            failed_days.append(day)
-            log.exception("[%d/%d] %s — FAILED: %s", i + 1, total_days, day, e)
-
-        day += timedelta(days=1)
-        if i < total_days - 1 and args.sleep > 0:
-            time.sleep(args.sleep)
-
-    log.info(
-        "Backfill done. %d/%d days processed, %d matches total, %d failed days.",
-        total_days - len(failed_days), total_days, total_matches, len(failed_days),
-    )
-    if failed_days:
-        log.warning("Failed days: %s", ", ".join(str(d) for d in failed_days))
-        return 1
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    verify_database()
+    version = uuid4().hex if args.accept_history or selected.mode == "prod" else None
+    covered = 0
+    with operation_transaction(accept_version=version):
+        for offset in range((args.last - args.first).days + 1):
+            day = args.first + timedelta(days=offset)
+            if offset and args.sleep:
+                time.sleep(args.sleep)
+            count = sync_matches_for_date(day, history=True)
+            print(f"{day} league=235 matches={count}")
+            covered += count
+        if not covered:
+            selected.fail("dataset", "no matches in the requested history")
+    print(f"mode={selected.mode} league=235 rows={covered} dataset={version or 'draft-rolled-back'}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

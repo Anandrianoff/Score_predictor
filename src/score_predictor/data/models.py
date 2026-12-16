@@ -8,6 +8,8 @@ from sqlalchemy import Float, ForeignKey, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
+from score_predictor.isolation import IsolationError
+
 logger = logging.getLogger(__name__)
 
 
@@ -130,9 +132,11 @@ def add_prediction(
 
         logger.info(f"✅ Предсказание #{prediction.id} добавлена на матч ID {match_id}. Модель {model_name}")
         return prediction
+    except IsolationError:
+        raise
     except Exception as e:
         session.rollback()
-        logger.error(f"Ошибка при добавлении предсказания на матч ID {match_id}. Модель {model_name}: {e}")
+        logger.error(f"Ошибка при добавлении предсказания на матч ID {match_id}. Модель {model_name}: {type(e).__name__}")
         return None
 
 
@@ -157,9 +161,11 @@ def update_bet_result(
         session.commit()
         logger.info(f"✅ Ставка #{bet_id} обновлена с результатом {match_result} и прибылью {bet.bet_profit}")
         return bet
+    except IsolationError:
+        raise
     except Exception as e:
         session.rollback()
-        logger.error(f"Ошибка при обновлении ставки с ID {bet_id}: {e}")
+        logger.error(f"Ошибка при обновлении ставки с ID {bet_id}: {type(e).__name__}")
         return None
 
 
@@ -189,11 +195,13 @@ def add_bet(
         return new_bet
     except IntegrityError as e:
         session.rollback()
-        logger.error(f"Ошибка целостности данных при добавлении ставки на матч ID {match_id}: {e}")
+        logger.error(f"Ошибка целостности данных при добавлении ставки на матч ID {match_id}: {type(e).__name__}")
         return None
+    except IsolationError:
+        raise
     except Exception as e:
         session.rollback()
-        logger.error(f"Неожиданная ошибка при добавлении ставки на матч ID {match_id}: {e}")
+        logger.error(f"Неожиданная ошибка при добавлении ставки на матч ID {match_id}: {type(e).__name__}")
         return None
 
 
@@ -202,8 +210,10 @@ def get_bets_by_match_id(session: Session, match_id: int) -> list[Bet]:
         bets = session.query(Bet).filter(Bet.match_id == match_id).all()
         logger.info(f"Найдено {len(bets)} ставок для матча ID {match_id}")
         return bets
+    except IsolationError:
+        raise
     except Exception as e:
-        logger.error(f"Ошибка при получении ставок для матча ID {match_id}: {e}")
+        logger.error(f"Ошибка при получении ставок для матча ID {match_id}: {type(e).__name__}")
         return []
 
 
@@ -233,11 +243,13 @@ def add_team(
         return new_team
     except IntegrityError as e:
         session.rollback()
-        logger.error(f"Ошибка целостности данных при добавлении команды '{team_name}': {e}")
+        logger.error(f"Ошибка целостности данных при добавлении команды '{team_name}': {type(e).__name__}")
         return None
+    except IsolationError:
+        raise
     except Exception as e:
         session.rollback()
-        logger.error(f"Неожиданная ошибка при добавлении команды '{team_name}': {e}")
+        logger.error(f"Неожиданная ошибка при добавлении команды '{team_name}': {type(e).__name__}")
         return None
 
 
@@ -312,11 +324,13 @@ def add_match(
         return new_match
     except IntegrityError as e:
         session.rollback()
-        logger.error(f"Ошибка целостности данных при добавлении матча: {e}")
+        logger.error(f"Ошибка целостности данных при добавлении матча: {type(e).__name__}")
         return None
+    except IsolationError:
+        raise
     except Exception as e:
         session.rollback()
-        logger.error(f"Неожиданная ошибка при добавлении матча: {e}")
+        logger.error(f"Неожиданная ошибка при добавлении матча: {type(e).__name__}")
         return None
 
 
@@ -329,8 +343,10 @@ def get_team_by_api_id(session: Session, team_api_id: int) -> Optional[Team]:
         else:
             logger.warning(f"Команда с API ID '{team_api_id}' не найдена")
         return team
+    except IsolationError:
+        raise
     except Exception as e:
-        logger.error(f"Ошибка при получении команды по API ID '{team_api_id}': {e}")
+        logger.error(f"Ошибка при получении команды по API ID '{team_api_id}': {type(e).__name__}")
         return None
 
 
@@ -353,8 +369,10 @@ def get_matches_by_date(session: Session, date: datetime, end_date: Optional[dat
         )
         logger.info(f"Найдено {len(matches)} матчей с {date} по {end_date}")
         return matches
+    except IsolationError:
+        raise
     except Exception as e:
-        logger.error(f"Ошибка при получении матчей за период: {e}")
+        logger.error(f"Ошибка при получении матчей за период: {type(e).__name__}")
         return []
 
 
@@ -366,8 +384,10 @@ def get_team_by_id(session: Session, team_id: int) -> Optional[Team]:
         else:
             logger.warning(f"Команда с ID {team_id} не найдена")
         return team
+    except IsolationError:
+        raise
     except Exception as e:
-        logger.error(f"Ошибка при получении команды с ID {team_id}: {e}")
+        logger.error(f"Ошибка при получении команды с ID {team_id}: {type(e).__name__}")
         return None
 
 
@@ -382,8 +402,10 @@ def get_match_by_api_id(session: Session, match_api_id: int) -> Optional[Match]:
         else:
             logger.warning(f"Матч с API ID '{match_api_id}' не найден")
         return match
+    except IsolationError:
+        raise
     except Exception as e:
-        logger.error(f"Ошибка при получении матча по API ID '{match_api_id}': {e}")
+        logger.error(f"Ошибка при получении матча по API ID '{match_api_id}': {type(e).__name__}")
         return None
 
 
@@ -395,6 +417,8 @@ def get_match_by_id(session: Session, match_id: int) -> Optional[Match]:
         else:
             logger.warning(f"Матч с ID {match_id} не найден")
         return match
+    except IsolationError:
+        raise
     except Exception as e:
-        logger.error(f"Ошибка при получении матча с ID {match_id}: {e}")
+        logger.error(f"Ошибка при получении матча с ID {match_id}: {type(e).__name__}")
         return None

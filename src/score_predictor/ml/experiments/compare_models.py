@@ -7,23 +7,11 @@ from sklearn.metrics import classification_report, confusion_matrix, accuracy_sc
 from sklearn.dummy import DummyClassifier
 import xgboost as xgb
 from datetime import datetime
-import warnings
-warnings.filterwarnings('ignore')
+from score_predictor.data.connection import training_snapshot
+from score_predictor.isolation import guarded
+from score_predictor.ml.experiments.form_rf import read_form_matches
+from score_predictor.ml.experiments.glicko_rf_v2 import training_arguments
 
-# Загрузка данных
-df = pd.read_csv(r'D:\Programming\Score_predictor\Datasets\RUS_train.csv')
-
-# Преобразование даты
-df['Date'] = pd.to_datetime(df['Date'], format='%d/%m/%Y')
-df = df.sort_values(['Season', 'Date']).reset_index(drop=True)
-
-# Кодирование результата (H=0, D=1, A=2)
-label_encoder = LabelEncoder()
-df['Result_encoded'] = label_encoder.fit_transform(df['Res'])
-
-print(f"Всего матчей: {len(df)}")
-print(f"Сезоны: {df['Season'].unique()}")
-print(f"Команды: {df['Home'].nunique()}")
 
 def calculate_team_form(team, date, df, num_matches=5):
     """
@@ -205,179 +193,191 @@ def create_features(df):
     
     return pd.DataFrame(features)
 
-# Создание признаков
-print("Создание признаков...")
-features_df = create_features(df)
 
-# Удаление строк с NaN (первые матчи сезона без истории)
-features_df = features_df.dropna().reset_index(drop=True)
+@guarded
+def main():
+    _, args = training_arguments("Compare experimental estimators on clean TEST data.")
+    with training_snapshot() as (connection, version):
+        df, _ = read_form_matches(connection, args.cutoff)
+        print(f"dataset_version={version} cutoff={args.cutoff} rows={len(df)}")
+        # Создание признаков
+        print("Создание признаков...")
+        features_df = create_features(df)
 
-print(f"Размер датасета с признаками: {features_df.shape}")
-print(f"Распределение классов:\n{features_df['target'].value_counts()}")
+        # Удаление строк с NaN (первые матчи сезона без истории)
+        features_df = features_df.dropna().reset_index(drop=True)
 
-
-# Разделение на признаки и целевую переменную
-X = features_df.drop('target', axis=1)
-y = features_df['target']
-
-# Масштабирование признаков
-scaler = StandardScaler()
-X_scaled = scaler.fit_transform(X)
-
-# Разделение на обучающую и тестовую выборки с учетом временного порядка
-# Используем последние 20% данных для тестирования
-split_idx = int(len(X_scaled) * 0.8)
-X_train, X_test = X_scaled[:split_idx], X_scaled[split_idx:]
-y_train, y_test = y[:split_idx], y[split_idx:]
-
-print(f"Обучающая выборка: {X_train.shape}")
-print(f"Тестовая выборка: {X_test.shape}")
-
-models_results = {}
+        print(f"Размер датасета с признаками: {features_df.shape}")
+        print(f"Распределение классов:\n{features_df['target'].value_counts()}")
 
 
-# 1. Random Forest
-print("\n" + "="*50)
-print("Обучение Random Forest...")
-rf_model = RandomForestClassifier(
-    n_estimators=200,
-    max_depth=15,
-    min_samples_split=10,
-    min_samples_leaf=5,
-    random_state=42,
-    n_jobs=-1
-)
-rf_model.fit(X_train, y_train)
-rf_pred = rf_model.predict(X_test)
-rf_accuracy = accuracy_score(y_test, rf_pred)
-rf_precision = precision_score(y_test, rf_pred, average='weighted')
-rf_recall = recall_score(y_test, rf_pred, average='weighted')
-models_results['Random Forest'] = {
-    'model': rf_model,
-    'accuracy': rf_accuracy,
-    'precision': rf_precision,
-    'recall': rf_recall,
-    'predictions': rf_pred
-}
-print(f"Random Forest Accuracy: {rf_accuracy:.4f}")
-print(f"Random Forest Precision: {rf_precision:.4f}")
-print(f"Random Forest Recall: {rf_recall:.4f}")
+        # Разделение на признаки и целевую переменную
+        X = features_df.drop('target', axis=1)
+        y = features_df['target']
 
-# 2. Gradient Boosting
-print("\n" + "="*50)
-print("Обучение Gradient Boosting...")
-gb_model = GradientBoostingClassifier(
-    n_estimators=150,
-    max_depth=6,
-    learning_rate=0.1,
-    random_state=42
-)
-gb_model.fit(X_train, y_train)
-gb_pred = gb_model.predict(X_test)
-gb_accuracy = accuracy_score(y_test, gb_pred)
-gb_precision = precision_score(y_test, gb_pred, average='weighted')
-gb_recall = recall_score(y_test, gb_pred, average='weighted')
-models_results['Gradient Boosting'] = {
-    'model': gb_model,
-    'accuracy': gb_accuracy,
-    'precision': gb_precision,
-    'recall': gb_recall,
-    'predictions': gb_pred
-}
-print(f"Gradient Boosting Accuracy: {gb_accuracy:.4f}")
-print(f"Gradient Boosting Precision: {gb_precision:.4f}")
-print(f"Gradient Boosting Recall: {gb_recall:.4f}")
+        # Масштабирование признаков
+        scaler = StandardScaler()
+        X_scaled = scaler.fit_transform(X)
 
-# 3. XGBoost
-print("\n" + "="*50)
-print("Обучение XGBoost...")
-xgb_model = xgb.XGBClassifier(
-    n_estimators=150,
-    max_depth=6,
-    learning_rate=0.1,
-    random_state=42,
-    use_label_encoder=False,
-    eval_metric='mlogloss'
-)
-xgb_model.fit(X_train, y_train)
-xgb_pred = xgb_model.predict(X_test)
-xgb_accuracy = accuracy_score(y_test, xgb_pred)
-xgb_precision = precision_score(y_test, xgb_pred, average='weighted')
-xgb_recall = recall_score(y_test, xgb_pred, average='weighted')
-models_results['XGBoost'] = {
-    'model': xgb_model,
-    'accuracy': xgb_accuracy,
-    'precision': xgb_precision,
-    'recall': xgb_recall,
-    'predictions': xgb_pred
-}
-print(f"XGBoost Accuracy: {xgb_accuracy:.4f}")
-print(f"XGBoost Precision: {xgb_precision:.4f}")
-print(f"XGBoost Recall: {xgb_recall:.4f}")
+        # Разделение на обучающую и тестовую выборки с учетом временного порядка
+        # Используем последние 20% данных для тестирования
+        split_idx = int(len(X_scaled) * 0.8)
+        X_train, X_test = X_scaled[:split_idx], X_scaled[split_idx:]
+        y_train, y_test = y[:split_idx], y[split_idx:]
 
-# Рандомный предсказатель
-print("\n" + "="*50)
-print("Обучение рандомного предсказателя...")
-dummy_uniform = DummyClassifier(strategy="uniform", random_state=42)
-dummy_uniform.fit(X_train, y_train)
-dummy_pred = dummy_uniform.predict(X_test)
-dummy_accuracy = accuracy_score(y_test, dummy_pred)
-dummy_precision = precision_score(y_test, dummy_pred, average='weighted')
-dummy_recall = recall_score(y_test, dummy_pred, average='weighted')
-models_results['Dummy'] = {
-    'model': dummy_uniform,
-    'accuracy': dummy_accuracy,
-    'precision': dummy_precision,
-    'recall': dummy_recall,
-    'predictions': dummy_pred
-}
-print(f"Dummy Accuracy: {dummy_accuracy:.4f}")
-print(f"Dummy Precision: {dummy_precision:.4f}")
-print(f"Dummy Recall: {dummy_recall:.4f}")
+        print(f"Обучающая выборка: {X_train.shape}")
+        print(f"Тестовая выборка: {X_test.shape}")
 
-# Сравнительная таблица всех моделей
-print("\n" + "="*50)
-print("СРАВНИТЕЛЬНАЯ ТАБЛИЦА МЕТРИК")
-print("="*50)
+        models_results = {}
 
-comparison_data = []
-for model_name, model_data in models_results.items():
-    comparison_data.append({
-        'Модель': model_name,
-        'Accuracy': model_data['accuracy'],
-        'Precision': model_data['precision'],
-        'Recall': model_data['recall']
-    })
 
-comparison_df = pd.DataFrame(comparison_data)
-print(comparison_df.to_string(index=False))
+        # 1. Random Forest
+        print("\n" + "="*50)
+        print("Обучение Random Forest...")
+        rf_model = RandomForestClassifier(
+            n_estimators=200,
+            max_depth=15,
+            min_samples_split=10,
+            min_samples_leaf=5,
+            random_state=42,
+            n_jobs=-1
+        )
+        rf_model.fit(X_train, y_train)
+        rf_pred = rf_model.predict(X_test)
+        rf_accuracy = accuracy_score(y_test, rf_pred)
+        rf_precision = precision_score(y_test, rf_pred, average='weighted')
+        rf_recall = recall_score(y_test, rf_pred, average='weighted')
+        models_results['Random Forest'] = {
+            'model': rf_model,
+            'accuracy': rf_accuracy,
+            'precision': rf_precision,
+            'recall': rf_recall,
+            'predictions': rf_pred
+        }
+        print(f"Random Forest Accuracy: {rf_accuracy:.4f}")
+        print(f"Random Forest Precision: {rf_precision:.4f}")
+        print(f"Random Forest Recall: {rf_recall:.4f}")
 
-# Выбор лучшей модели
-best_model_name = max(models_results.items(), key=lambda x: x[1]['accuracy'])[0]
-best_model = models_results[best_model_name]['model']
-best_predictions = models_results[best_model_name]['predictions']
+        # 2. Gradient Boosting
+        print("\n" + "="*50)
+        print("Обучение Gradient Boosting...")
+        gb_model = GradientBoostingClassifier(
+            n_estimators=150,
+            max_depth=6,
+            learning_rate=0.1,
+            random_state=42
+        )
+        gb_model.fit(X_train, y_train)
+        gb_pred = gb_model.predict(X_test)
+        gb_accuracy = accuracy_score(y_test, gb_pred)
+        gb_precision = precision_score(y_test, gb_pred, average='weighted')
+        gb_recall = recall_score(y_test, gb_pred, average='weighted')
+        models_results['Gradient Boosting'] = {
+            'model': gb_model,
+            'accuracy': gb_accuracy,
+            'precision': gb_precision,
+            'recall': gb_recall,
+            'predictions': gb_pred
+        }
+        print(f"Gradient Boosting Accuracy: {gb_accuracy:.4f}")
+        print(f"Gradient Boosting Precision: {gb_precision:.4f}")
+        print(f"Gradient Boosting Recall: {gb_recall:.4f}")
 
-print("\n" + "="*50)
-print(f"Лучшая модель: {best_model_name}")
-print(f"Accuracy: {models_results[best_model_name]['accuracy']:.4f}")
-print(f"Precision: {models_results[best_model_name]['precision']:.4f}")
-print(f"Recall: {models_results[best_model_name]['recall']:.4f}")
+        # 3. XGBoost
+        print("\n" + "="*50)
+        print("Обучение XGBoost...")
+        xgb_model = xgb.XGBClassifier(
+            n_estimators=150,
+            max_depth=6,
+            learning_rate=0.1,
+            random_state=42,
+            use_label_encoder=False,
+            eval_metric='mlogloss'
+        )
+        xgb_model.fit(X_train, y_train)
+        xgb_pred = xgb_model.predict(X_test)
+        xgb_accuracy = accuracy_score(y_test, xgb_pred)
+        xgb_precision = precision_score(y_test, xgb_pred, average='weighted')
+        xgb_recall = recall_score(y_test, xgb_pred, average='weighted')
+        models_results['XGBoost'] = {
+            'model': xgb_model,
+            'accuracy': xgb_accuracy,
+            'precision': xgb_precision,
+            'recall': xgb_recall,
+            'predictions': xgb_pred
+        }
+        print(f"XGBoost Accuracy: {xgb_accuracy:.4f}")
+        print(f"XGBoost Precision: {xgb_precision:.4f}")
+        print(f"XGBoost Recall: {xgb_recall:.4f}")
 
-# Детальный отчет для лучшей модели
-print("\nДетальный отчет по классификации:")
-print(classification_report(y_test, best_predictions, 
-                          target_names=['Home Win', 'Draw', 'Away Win']))
+        # Рандомный предсказатель
+        print("\n" + "="*50)
+        print("Обучение рандомного предсказателя...")
+        dummy_uniform = DummyClassifier(strategy="uniform", random_state=42)
+        dummy_uniform.fit(X_train, y_train)
+        dummy_pred = dummy_uniform.predict(X_test)
+        dummy_accuracy = accuracy_score(y_test, dummy_pred)
+        dummy_precision = precision_score(y_test, dummy_pred, average='weighted')
+        dummy_recall = recall_score(y_test, dummy_pred, average='weighted')
+        models_results['Dummy'] = {
+            'model': dummy_uniform,
+            'accuracy': dummy_accuracy,
+            'precision': dummy_precision,
+            'recall': dummy_recall,
+            'predictions': dummy_pred
+        }
+        print(f"Dummy Accuracy: {dummy_accuracy:.4f}")
+        print(f"Dummy Precision: {dummy_precision:.4f}")
+        print(f"Dummy Recall: {dummy_recall:.4f}")
 
-# Матрица ошибок
-print("\nМатрица ошибок:")
-print(confusion_matrix(y_test, best_predictions))
+        # Сравнительная таблица всех моделей
+        print("\n" + "="*50)
+        print("СРАВНИТЕЛЬНАЯ ТАБЛИЦА МЕТРИК")
+        print("="*50)
 
-# Важность признаков (для Random Forest или XGBoost)
-if hasattr(best_model, 'feature_importances_'):
-    feature_importance = pd.DataFrame({
-        'feature': X.columns,
-        'importance': best_model.feature_importances_
-    }).sort_values('importance', ascending=False)
+        comparison_data = []
+        for model_name, model_data in models_results.items():
+            comparison_data.append({
+                'Модель': model_name,
+                'Accuracy': model_data['accuracy'],
+                'Precision': model_data['precision'],
+                'Recall': model_data['recall']
+            })
 
-    print("\nТоп-10 наиболее важных признаков:")
-    print(feature_importance.head(10).to_string(index=False))
+        comparison_df = pd.DataFrame(comparison_data)
+        print(comparison_df.to_string(index=False))
+
+        # Выбор лучшей модели
+        best_model_name = max(models_results.items(), key=lambda x: x[1]['accuracy'])[0]
+        best_model = models_results[best_model_name]['model']
+        best_predictions = models_results[best_model_name]['predictions']
+
+        print("\n" + "="*50)
+        print(f"Лучшая модель: {best_model_name}")
+        print(f"Accuracy: {models_results[best_model_name]['accuracy']:.4f}")
+        print(f"Precision: {models_results[best_model_name]['precision']:.4f}")
+        print(f"Recall: {models_results[best_model_name]['recall']:.4f}")
+
+        # Детальный отчет для лучшей модели
+        print("\nДетальный отчет по классификации:")
+        print(classification_report(y_test, best_predictions,
+                                  target_names=['Home Win', 'Draw', 'Away Win']))
+
+        # Матрица ошибок
+        print("\nМатрица ошибок:")
+        print(confusion_matrix(y_test, best_predictions))
+
+        # Важность признаков (для Random Forest или XGBoost)
+        if hasattr(best_model, 'feature_importances_'):
+            feature_importance = pd.DataFrame({
+                'feature': X.columns,
+                'importance': best_model.feature_importances_
+            }).sort_values('importance', ascending=False)
+
+            print("\nТоп-10 наиболее важных признаков:")
+            print(feature_importance.head(10).to_string(index=False))
+
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

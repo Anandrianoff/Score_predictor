@@ -5,13 +5,9 @@ from __future__ import annotations
 import flask
 
 from score_predictor.config import get_settings
+from score_predictor.isolation import guarded, select_profile
 from score_predictor.ml.serving.form_predictor import predict_form_match
 from score_predictor.ml.serving.model_io import load_model_artifacts
-
-
-settings = get_settings()
-model_path = str(settings.form_model_path)
-matches_history_path = str(settings.form_matches_history_csv)
 
 
 app = flask.Flask(__name__)
@@ -24,8 +20,6 @@ def test():
 
 @app.route("/predict", methods=["get"])
 def predict():
-    print(flask.request.args)
-
     match_params = {
         "home_team": flask.request.args.get("home_team"),
         "away_team": flask.request.args.get("away_team"),
@@ -34,8 +28,13 @@ def predict():
         "pscd": flask.request.args.get("pscd"),
         "psca": flask.request.args.get("psca"),
     }
-    print(match_params)
-    return predict_form_match(model_path, matches_history_path, match_params)
+    try:
+        selected = select_profile("api", service=True)
+        return predict_form_match(
+            selected.artifact("FORM_MODEL_PATH"), selected.artifact("FORM_MATCHES_HISTORY_CSV"), match_params,
+        )
+    except Exception:
+        return {"error": "Prediction could not be completed"}, 503
 
 
 @app.route("/matches", methods=["get"])
@@ -43,11 +42,16 @@ def matches():
     return ""
 
 
-def run() -> None:
-    """Entry point for `score-api` console script (see pyproject.toml)."""
+@guarded
+def run():
+    select_profile("api", service=True)
+    settings = get_settings()
+    model_path = settings.form_model_path
+    settings.form_matches_history_csv
     load_model_artifacts(model_path)
     app.run()
+    return 0
 
 
 if __name__ == "__main__":
-    run()
+    raise SystemExit(run())

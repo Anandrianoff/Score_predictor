@@ -23,6 +23,8 @@
 # weighted avg       0.47      0.49      0.47       174
 
 import argparse
+import os
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -38,7 +40,7 @@ from sqlalchemy import asc
 import xgboost as xgb
 from datetime import datetime
 import warnings
-from sqlalchemy import create_engine, make_url, text
+from sqlalchemy import text
 warnings.filterwarnings('ignore')
 import logging
 from sklearn.ensemble import RandomForestClassifier
@@ -48,6 +50,8 @@ from sklearn.preprocessing import StandardScaler
 import warnings
 
 from score_predictor.config import get_settings
+from score_predictor.data.connection import training_snapshot
+from score_predictor.isolation import add_mode, cli_profile, guarded
 
 
 TRAINING_SQL = text("""
@@ -599,46 +603,66 @@ def weight_bookmaker_features(df, feature_columns, bookie_weight=0.3):
     
     return df_weighted
 
-def main():
-    settings = get_settings()
-    parser = argparse.ArgumentParser(description="Train and export glicko_rf_v2.")
+def training_arguments(description, *, writes_model=False):
+    parser = argparse.ArgumentParser(description=description)
+    add_mode(parser)
     parser.add_argument("--cutoff", type=date.fromisoformat, default=date(2026, 3, 3))
-    parser.add_argument("--database", default=settings.db_name)
-    parser.add_argument("--output", type=Path, default=settings.repo_root / "Trained models/glicko_rf_v2.pkl")
+    parser.add_argument("--database")
+    if writes_model:
+        parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    selected = cli_profile(args, "train", modes=("test",))
+    selected.check_database()
+    if args.database is not None and args.database != selected.require("DB_NAME"):
+        selected.fail("--database", "database override does not match the approved training source")
+    return selected, args
 
-    url = make_url(settings.sqlalchemy_url).set(database=args.database)
-    engine = create_engine(url, connect_args={"options": "-c default_transaction_read_only=on"})
+
+def publish_new_model(artifact, output):
+    with tempfile.NamedTemporaryFile(dir=output.parent, suffix=".tmp", delete=False) as temporary:
+        pending = Path(temporary.name)
     try:
-        with engine.connect() as connection:
-            matches = pd.read_sql(TRAINING_SQL, connection, params={"cutoff": args.cutoff})
+        with pending.open("wb") as stream:
+            joblib.dump(artifact, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(pending, output)
     finally:
-        engine.dispose()
+        pending.unlink()
 
-    matches = matches.dropna().copy()
-    if set(matches["winner"]) != {"away", "draw", "home"}:
-        parser.error("Complete training rows for all three match outcomes are required.")
 
-    label_encoder = LabelEncoder()
-    matches["result_encoded"] = label_encoder.fit_transform(matches["winner"])
-    data, feature_columns, target_column = prepare_features(
-        create_features(matches, home_advantage=settings.glicko_home_advantage)
-    )
-    model, scaler = train_final_model(data, feature_columns, target_column)
+@guarded
+def main():
+    selected, args = training_arguments("Train and export glicko_rf_v2.", writes_model=True)
+    output = selected.output(args.output)
+    home_advantage = get_settings().glicko_home_advantage
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump({
-        "model": model,
-        "scaler": scaler,
-        "feature_columns": feature_columns,
-        "label_encoder": label_encoder,
-        "model_name": "glicko_rf_v2",
-        "home_advantage": settings.glicko_home_advantage,
-        "training_cutoff": args.cutoff.isoformat(),
-        "training_rows": len(data),
-    }, args.output)
-    print(f"Saved glicko_rf_v2 ({len(data)} matches before {args.cutoff}) to {args.output}")
+    with training_snapshot() as (connection, version):
+        matches = pd.read_sql(TRAINING_SQL, connection, params={"cutoff": args.cutoff})
+        matches = matches.dropna().copy()
+        if set(matches["winner"]) != {"away", "draw", "home"}:
+            selected.fail("dataset", "complete training rows for all three match outcomes are required")
+
+        label_encoder = LabelEncoder()
+        matches["result_encoded"] = label_encoder.fit_transform(matches["winner"])
+        data, feature_columns, target_column = prepare_features(
+            create_features(matches, home_advantage=home_advantage)
+        )
+        model, scaler = train_final_model(data, feature_columns, target_column)
+
+        publish_new_model({
+            "model": model,
+            "scaler": scaler,
+            "feature_columns": feature_columns,
+            "label_encoder": label_encoder,
+            "model_name": "glicko_rf_v2",
+            "home_advantage": home_advantage,
+            "training_cutoff": args.cutoff.isoformat(),
+            "training_rows": len(data),
+            "dataset_version": version,
+        }, output)
+    print(f"dataset_version={version} cutoff={args.cutoff} rows={len(data)} artifact={output.name}")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -4,13 +4,11 @@ WORKDIR /Score_predictor
 
 RUN apt-get update && apt-get install -y build-essential libssl-dev && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt pyproject.toml ./
+COPY requirements.txt pyproject.toml README.md ./
 COPY src/ ./src/
 
 RUN pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir -e .
 
-# Joblib artifacts + CSV used by `score_predictor.workers.predictor` / API
-# (paths from `.env` / defaults). Build context must contain these dirs
-# (can be empty if you mount models at runtime instead).
+# The deployment mounts profiles, policies, and model artifacts read-only.
 
 CMD ["score-bot"]
