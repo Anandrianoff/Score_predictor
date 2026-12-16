@@ -35,12 +35,13 @@ def main():
     verify_database()
     version = uuid4().hex if args.accept_history or selected.mode == "prod" else None
     covered = 0
+    history_ids: set[int] = set()
     with operation_transaction(accept_version=version):
         for offset in range((args.last - args.first).days + 1):
             day = args.first + timedelta(days=offset)
             if offset and args.sleep:
                 time.sleep(args.sleep)
-            count = sync_matches_for_date(day, history=True)
+            count = sync_matches_for_date(day, history_ids=history_ids)
             print(f"{day} league=235 matches={count}")
             covered += count
         if not covered:

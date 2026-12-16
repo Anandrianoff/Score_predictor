@@ -128,7 +128,7 @@ class Profile:
         url = urlsplit(self.match("SSTATS_BASE_URL"))
         if url.scheme not in {"http", "https"} or not url.netloc or url.username or url.query or url.fragment:
             self.fail("SSTATS_BASE_URL", "expected an API base URL without credentials")
-        if self.rules.get("SSTATS_AUTH") == "header":
+        if self.rules.get("SSTATS_AUTH") == "query":
             self.require("SSTATS_API_KEY")
         elif self.rules.get("SSTATS_AUTH") != "none":
             self.fail("SSTATS_AUTH", "credential source is missing from policy")

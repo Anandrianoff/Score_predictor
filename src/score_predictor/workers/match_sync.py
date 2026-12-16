@@ -29,6 +29,7 @@ from score_predictor.isolation import profile
 logger = logging.getLogger(__name__)
 
 MSK = ZoneInfo("Europe/Moscow")
+_HISTORY_PAGE_LIMIT = 1000
 LEAGUE_ID = 235  # РПЛ
 
 
@@ -114,11 +115,11 @@ def _apply_match_common_fields(match_to_update: DataModels.Match, match_response
 def _api_get(path):
     selected = profile()
     url = get_settings().sstats_base_url + path
-    headers = {}
-    if selected.rules["SSTATS_AUTH"] == "header":
-        headers["X-API-Key"] = selected.require("SSTATS_API_KEY")
+    params = {}
+    if selected.rules["SSTATS_AUTH"] == "query":
+        params["apikey"] = selected.require("SSTATS_API_KEY")
     try:
-        response = requests.get(url, headers=headers, timeout=30, allow_redirects=False)
+        response = requests.get(url, params=params, timeout=30, allow_redirects=False)
         if response.status_code != 200:
             selected.fail("SSTATS_BASE_URL", "match API returned an unsuccessful status")
         return response.json()
@@ -154,7 +155,21 @@ def _validate_history(match, external_id):
         profile().fail("dataset", f"invalid result for match {external_id}")
 
 
-def sync_matches_for_date(target_date: date, *, history=False) -> int:
+def _verify_history_page(payload: dict) -> None:
+    size = len(payload["data"])
+    totals = (payload.get("TotalCount"), payload.get("totalCount"))
+    counts = (payload.get("count"), *totals)
+    offset = payload.get("offset")
+    if (
+        any(count is not None and str(count) != str(size) for count in counts)
+        or (offset is not None and str(offset) != "0")
+        or size > _HISTORY_PAGE_LIMIT
+        or (size == _HISTORY_PAGE_LIMIT and all(total is None for total in totals))
+    ):
+        profile().fail("dataset", "historical match response does not contain the complete result")
+
+
+def sync_matches_for_date(target_date: date, *, history_ids: set[int] | None = None) -> int:
     """Sync РПЛ matches for `target_date` into the DB.
 
     Queries /Games/list with a `[target_date, target_date + 1 day]` window
@@ -166,12 +181,17 @@ def sync_matches_for_date(target_date: date, *, history=False) -> int:
     date_from = target_date.strftime("%Y-%m-%d")
     date_to = (target_date + timedelta(days=1)).strftime("%Y-%m-%d")
 
-    data = _api_get(f"/Games/list?LeagueId={LEAGUE_ID}&From={date_from}&To={date_to}")
+    history = history_ids is not None
+    path = f"/Games/list?LeagueId={LEAGUE_ID}&From={date_from}&To={date_to}"
+    if history:
+        path += f"&Limit={_HISTORY_PAGE_LIMIT}&Offset=0"
+    data = _api_get(path)
     if not isinstance(data, dict) or data.get("status") != "OK" or not isinstance(data.get("data"), list):
         profile().fail("SSTATS_BASE_URL", "invalid match API response")
+    if history:
+        _verify_history_page(data)
 
     processed = 0
-    seen = set()
 
     with SessionFactory() as session:
         for match_response in data.get("data", []):
@@ -188,7 +208,7 @@ def sync_matches_for_date(target_date: date, *, history=False) -> int:
                 logger.warning("Match API returned an invalid match ID")
                 continue
 
-            if history:
+            if history_ids is not None:
                 start = _parse_api_datetime(match_response.get("date"))
                 if start is None:
                     profile().fail("dataset", f"missing date for match {match_api_id_int}")
@@ -200,9 +220,9 @@ def sync_matches_for_date(target_date: date, *, history=False) -> int:
                 league_id = match_response.get("leagueId") or _safe_get(match_response, ["league", "id"])
                 if league_id is not None and str(league_id) != str(LEAGUE_ID):
                     profile().fail("dataset", f"wrong league for match {match_api_id_int}")
-                if match_api_id_int <= 0 or match_api_id_int in seen:
-                    profile().fail("dataset", "history response contains a duplicate or invalid external ID")
-                seen.add(match_api_id_int)
+                if match_api_id_int <= 0 or match_api_id_int in history_ids:
+                    profile().fail("dataset", f"duplicate or invalid external ID {match_api_id_int} in history package")
+                history_ids.add(match_api_id_int)
                 if (
                     match_response.get("statusName") != "Finished"
                     or match_response.get("homeFTResult") is None

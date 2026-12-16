@@ -49,7 +49,7 @@ Remove-Item Env:SCORE_DEV_DB_PASSWORD
 
 ## Тестовый прогон
 
-Настройте локальный профиль на основную `DbScore` и подготовьте контрольный день матчей. Для `predict` и `full` укажите разрешённый `GLICKO_RF_MODEL_PATH`. Для `sync`, `full` и догрузки задайте `SSTATS_BASE_URL` и соответствующий источник учётных данных. Проверяйте сценарии на имитации API.
+Настройте локальный профиль на основную `DbScore` и подготовьте контрольный день матчей. Для `predict` и `full` укажите разрешённый `GLICKO_RF_MODEL_PATH`. Для `sync`, `full` и догрузки укажите одинаковый `SSTATS_BASE_URL` в профиле и политике. Для API с авторизацией задайте `SSTATS_AUTH` со значением `query` в политике, а `SSTATS_API_KEY` — в профиле. Для имитации без авторизации используйте `SSTATS_AUTH` со значением `none`.
 
 ```powershell
 py scripts/manual_run.py predict --date 2026-05-17 --env test
