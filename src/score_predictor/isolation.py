@@ -137,8 +137,17 @@ class Profile:
 _profile: Profile | None = None
 
 
+class _SelectMode(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        chosen = getattr(namespace, self.dest, None)
+        if chosen is None:
+            setattr(namespace, self.dest, values)
+        elif chosen != values:
+            namespace.env_conflict = True
+
+
 def add_mode(parser: argparse.ArgumentParser, *, temporary: bool = False) -> None:
-    parser.add_argument("--env", metavar="{dev,test,prod}", help="Required environment")
+    parser.add_argument("--env", metavar="{dev,test,prod}", action=_SelectMode, help="Required environment")
     parser.add_argument("--test", action="store_true", help=argparse.SUPPRESS)
     if temporary:
         parser.add_argument("--run-id", help="Use the policy-approved temporary TEST database")
@@ -147,6 +156,8 @@ def add_mode(parser: argparse.ArgumentParser, *, temporary: bool = False) -> Non
 def cli_profile(args, operation: str, *, modes=MODES, temporary=False) -> Profile:
     if getattr(args, "test", False):
         raise IsolationError("unset", operation, "--test", "replaced by --env test")
+    if getattr(args, "env_conflict", False):
+        raise IsolationError("unset", operation, "--env", "conflicting environment selections")
     return select_profile(operation, args.env, modes=modes, run_id=getattr(args, "run_id", None), temporary=temporary)
 
 

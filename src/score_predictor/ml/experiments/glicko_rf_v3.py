@@ -247,6 +247,9 @@ def train_with_stratified_kfold(data, feature_columns, target_column, n_splits=5
     corr_matrix = data[['glicko_away_rd', 'glicko_home_rd', 'away_rd_inv', 'home_rd_inv', 'rating_diff', 'rating_ratio',  
                   'glicko_home_rating', 'glicko_away_rating']].corr()
 
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+
     plt.figure(figsize=(10, 8))
     sns.heatmap(corr_matrix, annot=True, cmap='coolwarm', center=0)
     plt.title('Корреляция признаков')
