@@ -73,14 +73,13 @@ py scripts/manual_run.py settle --date 2026-05-17 --env test --run-id acceptance
 
 ```powershell
 py scripts/init_test_db.py --env test --run-id acceptance01
-py scripts/recompute_glicko.py --env test --run-id acceptance01
 ```
 
 Обычная инициализация сохраняет данные. Пересоздание bankroll-таблиц требует флага `--recreate-bankroll-tables`, цели `prepare:<ID>` и подтверждённой принадлежности БД к этому прогону. Перед выводом копии из эксплуатации проверьте её владельца и идентификатор. Применяйте правила удаления из [AGENTS.md](../AGENTS.md#удаление-и-восстановление).
 
 ## Догрузка и обучение
 
-Проверьте лигу, даты, внешние ID, повторы, результаты и полноту признаков. Отдельно подтвердите сохранение истории в основной TEST.
+Догрузка V1 работает только с РПЛ (`LeagueId=235`). Коэффициенты и рейтинги Glicko поступают из sstats. Проверьте даты, внешние ID, повторы, результаты и полноту признаков. Отдельно подтвердите сохранение истории в основной TEST.
 
 ```powershell
 py scripts/backfill_history.py --from 2026-05-15 --to 2026-05-18 --env test --accept-history

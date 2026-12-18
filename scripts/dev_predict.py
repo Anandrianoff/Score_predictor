@@ -47,7 +47,6 @@ def main() -> int:
             day = latest.date()
             home_team = aliased(Team)
             away_team = aliased(Team)
-            # Local databases may predate the optional Glicko v2 experiment columns.
             matches = session.execute(
                 select(
                     Match.start_match,

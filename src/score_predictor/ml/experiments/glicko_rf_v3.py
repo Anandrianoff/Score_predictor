@@ -37,13 +37,12 @@ from score_predictor.ml.experiments.glicko_rf_v2 import training_arguments
 GLICKO_V3_SQL = text("""
     SELECT home.team_name AS home, away.team_name AS away,
            start_match AS date, psch, pscd, psca, winner,
-           glicko_home_rating_v2 AS glicko_home_rating, glicko_home_rd_v2 AS glicko_home_rd,
-           glicko_home_vol_v2 AS glicko_home_vol, glicko_away_rating_v2 AS glicko_away_rating,
-           glicko_away_rd_v2 AS glicko_away_rd, glicko_away_vol_v2 AS glicko_away_vol
+           glicko_home_rating, glicko_home_rd, glicko_home_vol,
+           glicko_away_rating, glicko_away_rd, glicko_away_vol
     FROM matches
     JOIN teams AS home ON home_team = home.team_id
     JOIN teams AS away ON away_team = away.team_id
-    WHERE glicko_home_rd_v2 > 0 AND winner IS NOT NULL AND start_match < :cutoff
+    WHERE glicko_home_rd > 0 AND winner IS NOT NULL AND start_match < :cutoff
     ORDER BY start_match, match_id
 """)
 

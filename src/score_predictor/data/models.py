@@ -63,15 +63,6 @@ class Match(Base):
     predicted_score: Mapped[Optional[MatchResult]]
     predict_proba: Mapped[Optional[float]] = mapped_column(Float)
 
-    # [GLICKO V2 EXPERIMENT] Локальный расчёт Glicko-2 в параллель с sstats.
-    # Удалить эти 6 колонок (либо оригинальные glicko_*) после эксперимента.
-    glicko_home_rating_v2: Mapped[Optional[float]]
-    glicko_home_rd_v2: Mapped[Optional[float]]
-    glicko_home_vol_v2: Mapped[Optional[float]]
-    glicko_away_rating_v2: Mapped[Optional[float]]
-    glicko_away_rd_v2: Mapped[Optional[float]]
-    glicko_away_vol_v2: Mapped[Optional[float]]
-
 
 class Bet(Base):
     __tablename__ = "bets"

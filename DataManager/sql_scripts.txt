@@ -21,18 +21,6 @@ ALTER TABLE transactions DROP COLUMN bankroll;
 ALTER TABLE matches ADD COLUMN IF NOT EXISTS predict_proba DOUBLE PRECISION;
 
 -- ============================================================
--- [GLICKO V2 EXPERIMENT] Локальный расчёт Glicko-2 рейтингов.
--- 6 новых nullable-колонок для своей шкалы рейтингов, чтобы сравнить с sstats.
--- После эксперимента — удалить либо ненужные _v2, либо оригинальные glicko_* колонки.
--- ============================================================
-ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_home_rating_v2 DOUBLE PRECISION;
-ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_home_rd_v2 DOUBLE PRECISION;
-ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_home_vol_v2 DOUBLE PRECISION;
-ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_away_rating_v2 DOUBLE PRECISION;
-ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_away_rd_v2 DOUBLE PRECISION;
-ALTER TABLE matches ADD COLUMN IF NOT EXISTS glicko_away_vol_v2 DOUBLE PRECISION;
-
--- ============================================================
 -- ВЫПОЛНЕНО НА ПРОДЕ — старые миграции
 -- ============================================================
 
