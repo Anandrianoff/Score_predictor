@@ -22,7 +22,11 @@
 #    macro avg       0.45      0.44      0.44       174
 # weighted avg       0.47      0.49      0.47       174
 
-from posixpath import join
+import argparse
+import os
+import tempfile
+from datetime import date
+from pathlib import Path
 
 import joblib
 import pandas as pd
@@ -36,44 +40,34 @@ from sqlalchemy import asc
 import xgboost as xgb
 from datetime import datetime
 import warnings
-from sqlalchemy import create_engine
+from sqlalchemy import text
 warnings.filterwarnings('ignore')
 import logging
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import StratifiedKFold, cross_val_score, cross_validate, GridSearchCV, train_test_split
 from sklearn.metrics import accuracy_score, f1_score, confusion_matrix, classification_report, log_loss
 from sklearn.preprocessing import StandardScaler
-import matplotlib.pyplot as plt
-import seaborn as sns
 import warnings
 
-db_path = 'postgresql+psycopg2://postgres:1234@localhost:5432/DbScore'
-sql = "select t_h.team_name as Home, t_a.team_name as Away, start_match ::timestamp::date as date, home_goals as HG, away_goals as AG, psch as PSCH, pscd as PSCD,psca as PSCA,winner,glicko_home_rating,glicko_home_rd,glicko_home_vol,glicko_away_rating,glicko_away_rd,glicko_away_vol from matches join teams as t_h on home_team = t_h.team_id join teams as t_a on away_team=t_a.team_id where glicko_home_rd > 0 and start_match < '2026-03-03' order by start_match asc"
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-engine = create_engine(db_path)
-df = pd.read_sql(sql, con=engine)
+from score_predictor.config import get_settings
+from score_predictor.data.connection import training_snapshot
+from score_predictor.isolation import add_mode, cli_profile, guarded
 
-# Преобразование даты
-df['date'] = pd.to_datetime(df['date'], format='%d/%m/%Y')
-df = df.sort_values(['date']).reset_index(drop=True)
 
-# Кодирование результата (H=0, D=1, A=2)
-label_encoder = LabelEncoder()
-df['result_encoded'] = label_encoder.fit_transform(df['winner'])
+TRAINING_SQL = text("""
+    SELECT match_id, winner, psch, pscd, psca,
+           glicko_home_rating, glicko_home_rd, glicko_home_vol,
+           glicko_away_rating, glicko_away_rd, glicko_away_vol
+    FROM matches
+    WHERE glicko_home_rd > 0 AND winner IS NOT NULL AND start_match < :cutoff
+    ORDER BY start_match, match_id
+""")
 
-logger.info(f"Всего матчей: {len(df)}")
-logger.info(f"Команды: {df['home'].nunique()}")
-
-def create_features(df):
+def create_features(df, home_advantage=10):
     """Создание признаков для всех матчей"""
     features = []
     
     for idx, row in df.iterrows():
-        home_team = row['home']
-        away_team = row['away']
-        match_date = row['date']
-        
         # # Форма команд (последние 5 матчей с весами)
         # home_form = calculate_team_form(home_team, match_date, df)
         # away_form = calculate_team_form(away_team, match_date, df)
@@ -88,8 +82,6 @@ def create_features(df):
         psca = row.get('psca', np.nan)
         
         # Преимущество домашней команды будем добавлять к рейтингу домашней команды при расчете признаков, чтобы модель могла его учитывать
-        home_advantage = 10  # Можно экспериментировать с этим значением
-        
         feature_row = {
             # Форма команд
             # 'home_form_points': home_form['form_points'],
@@ -143,17 +135,6 @@ def create_features(df):
         features.append(feature_row)
     
     return pd.DataFrame(features)
-
-# Создание признаков
-print("Создание признаков...")
-features_df = create_features(df)
-
-# Удаление строк с NaN (первые матчи сезона без истории)
-features_df = features_df.dropna().reset_index(drop=True)
-
-print(f"Размер датасета с признаками: {features_df.shape}")
-print(f"Распределение классов:\n{features_df['target'].value_counts()}")
-
 
 # # Разделение на признаки и целевую переменную
 # X = features_df.drop('target', axis=1)
@@ -325,6 +306,9 @@ def train_with_stratified_kfold(data, feature_columns, target_column, n_splits=5
     corr_matrix = data[['glicko_away_rd', 'glicko_home_rd', 'away_rd_inv', 'home_rd_inv', 'rating_diff', 'rating_ratio',  
                   'glicko_home_rating', 'glicko_away_rating']].corr()
 
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+
     plt.figure(figsize=(10, 8))
     sns.heatmap(corr_matrix, annot=True, cmap='coolwarm', center=0)
     plt.title('Корреляция признаков')
@@ -381,6 +365,8 @@ def optimize_hyperparameters(data, feature_columns, target_column):
 # ============================================
 
 def visualize_results(cv_results, importance_df, data, feature_columns, target_column):
+    import matplotlib.pyplot as plt
+    import seaborn as sns
     """
     Создает визуализации для анализа модели
     """
@@ -617,50 +603,66 @@ def weight_bookmaker_features(df, feature_columns, bookie_weight=0.3):
     
     return df_weighted
 
-features_df = create_features(df)
-# Подготовка признаков
-print("\n🔄 Подготовка признаков...")
-data, feature_columns, target_column = prepare_features(features_df)
+def training_arguments(description, *, writes_model=False):
+    parser = argparse.ArgumentParser(description=description)
+    add_mode(parser)
+    parser.add_argument("--cutoff", type=date.fromisoformat, default=date(2026, 3, 3))
+    parser.add_argument("--database")
+    if writes_model:
+        parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    selected = cli_profile(args, "train", modes=("test",))
+    selected.check_database()
+    if args.database is not None and args.database != selected.require("DB_NAME"):
+        selected.fail("--database", "database override does not match the approved training source")
+    return selected, args
 
-data = weight_bookmaker_features(data, feature_columns, bookie_weight=1)
+
+def publish_new_model(artifact, output):
+    with tempfile.NamedTemporaryFile(dir=output.parent, suffix=".tmp", delete=False) as temporary:
+        pending = Path(temporary.name)
+    try:
+        with pending.open("wb") as stream:
+            joblib.dump(artifact, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(pending, output)
+    finally:
+        pending.unlink()
 
 
-# Подбор гиперпараметров (опционально)
-# print("\n🔍 Подбор гиперпараметров...")
-# best_params = optimize_hyperparameters(data, feature_columns, target_column)
+@guarded
+def main():
+    selected, args = training_arguments("Train and export glicko_rf_v2.", writes_model=True)
+    output = selected.output(args.output)
+    home_advantage = get_settings().glicko_home_advantage
 
-# Кросс-валидация
-print("\n📊 Запуск K-Fold кросс-валидации...")
-cv_results, importance_df, scaler_cv = train_with_stratified_kfold(
-    data, feature_columns, target_column, n_splits=5
-)
+    with training_snapshot() as (connection, version):
+        matches = pd.read_sql(TRAINING_SQL, connection, params={"cutoff": args.cutoff})
+        matches = matches.dropna().copy()
+        if set(matches["winner"]) != {"away", "draw", "home"}:
+            selected.fail("dataset", "complete training rows for all three match outcomes are required")
 
-# Визуализация
-# print("\n📈 Создание визуализаций...")
-visualize_results(cv_results, importance_df, data, feature_columns, target_column)
+        label_encoder = LabelEncoder()
+        matches["result_encoded"] = label_encoder.fit_transform(matches["winner"])
+        data, feature_columns, target_column = prepare_features(
+            create_features(matches, home_advantage=home_advantage)
+        )
+        model, scaler = train_final_model(data, feature_columns, target_column)
 
-# Оценка на отложенной выборке
-print("\n🔬 Дополнительная оценка...")
-holdout_model, holdout_scaler, y_test, y_pred, y_proba = evaluate_on_holdout(
-    data, feature_columns, target_column, test_size=0.2
-)
+        publish_new_model({
+            "model": model,
+            "scaler": scaler,
+            "feature_columns": feature_columns,
+            "label_encoder": label_encoder,
+            "model_name": "glicko_rf_v2",
+            "home_advantage": home_advantage,
+            "training_cutoff": args.cutoff.isoformat(),
+            "training_rows": len(data),
+            "dataset_version": version,
+        }, output)
+    print(f"dataset_version={version} cutoff={args.cutoff} rows={len(data)} artifact={output.name}")
 
-# Финальная модель на всех данных
-# print("\n🏁 Обучение финальной модели...")
-# final_model, final_scaler = train_final_model(
-#     data, feature_columns, target_column)
 
-# Запаковываем в модель
-# model_artifacts = {
-#     'model': final_model,
-#     'scaler': final_scaler,
-#     'feature_columns': feature_columns,
-#     'label_encoder': label_encoder,
-#     'model_name': "random_forest",
-# }
-
-# # сохраняем артефакты с отметкой времени
-# timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-# filepath = rf"D:\Programming\Score_predictor\Trained models\random_forest_{timestamp}.pkl"
-# joblib.dump(model_artifacts, filepath)
-# print(f"Model trained and saved {filepath}")
+if __name__ == "__main__":
+    raise SystemExit(main())

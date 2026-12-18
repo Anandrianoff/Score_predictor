@@ -4,63 +4,37 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 from datetime import timedelta
-from pathlib import Path
 
-from sqlalchemy import URL, create_engine, func, select
-from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
-from sqlalchemy.orm import Session, aliased
-
-from score_predictor.data.models import Match, MatchResult, Team
-from score_predictor.ml.features.glicko_match import build_match_features
-from score_predictor.ml.serving.model_io import load_model_artifacts
+from score_predictor.isolation import add_mode, cli_profile, guarded
 
 
 logger = logging.getLogger(__name__)
-DB_HOST = "127.0.0.1"
 DB_NAME = "DbScore_test"
-MODEL_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "Trained models"
-    / "Trained modelsrandom_forest_20260304_201754.pkl"
-)
 
 
+@guarded
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    add_mode(parser)
+    selected = cli_profile(parser.parse_args(), "dev_predict", modes=("dev",))
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    selected.check_database()
+    model_path = selected.artifact("GLICKO_RF_MODEL_PATH")
 
-    host = os.getenv("SCORE_DEV_DB_HOST", DB_HOST)
-    if host not in {DB_HOST, "localhost"} or os.getenv("SCORE_DEV_DB_NAME", DB_NAME) != DB_NAME:
-        parser.error(f"Режим dev допускает только локальную базу {DB_NAME} на {DB_HOST}.")
-    try:
-        port = int(os.getenv("SCORE_DEV_DB_PORT", "5432"))
-    except ValueError:
-        parser.error("SCORE_DEV_DB_PORT должен быть целым числом от 1 до 65535.")
-    if not 1 <= port <= 65535:
-        parser.error("SCORE_DEV_DB_PORT должен быть целым числом от 1 до 65535.")
+    from sqlalchemy import func, select
+    from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
+    from sqlalchemy.orm import Session, aliased
 
-    url = URL.create(
-        "postgresql+psycopg2",
-        username=os.getenv("SCORE_DEV_DB_USER", "postgres"),
-        password=os.getenv("SCORE_DEV_DB_PASSWORD"),
-        host=DB_HOST,
-        port=port,
-        database=DB_NAME,
-    )
-    engine = create_engine(
-        url,
-        connect_args={
-            "hostaddr": DB_HOST,
-            "options": "-c default_transaction_read_only=on",
-            "gssencmode": "disable",
-        },
-        isolation_level="REPEATABLE READ",
-    )
+    from score_predictor.data.connection import engine
+    from score_predictor.data.models import Match, MatchResult, Team
+    from score_predictor.ml.features.glicko_match import build_match_features
+    from score_predictor.ml.serving.model_io import load_model_artifacts
+
+    artifacts = load_model_artifacts(model_path)
+    connection_engine = engine()
     try:
-        with Session(engine) as session:
+        with Session(connection_engine) as session:
             if session.scalar(select(func.current_database())) != DB_NAME:
                 logger.error("Подключение dev должно вести в базу %s.", DB_NAME)
                 return 1
@@ -73,7 +47,6 @@ def main() -> int:
             day = latest.date()
             home_team = aliased(Team)
             away_team = aliased(Team)
-            # Local databases may predate the optional Glicko v2 experiment columns.
             matches = session.execute(
                 select(
                     Match.start_match,
@@ -95,7 +68,6 @@ def main() -> int:
                 .order_by(Match.start_match, Match.match_id)
             ).all()
             logger.info("В %s найдено матчей за %s (МСК): %d.", DB_NAME, day, len(matches))
-            artifacts = load_model_artifacts(MODEL_PATH)
             scaler = artifacts["scaler"]
             model = artifacts["model"]
             encoder = artifacts["label_encoder"]
@@ -133,10 +105,10 @@ def main() -> int:
         logger.error("Не удалось прочитать матчи из локальной базы %s.", DB_NAME)
         return 1
     except FileNotFoundError:
-        logger.error("Файл сохранённой модели отсутствует: %s", MODEL_PATH)
+        logger.error("Файл сохранённой модели отсутствует: %s", model_path.name)
         return 1
     finally:
-        engine.dispose()
+        connection_engine.dispose()
 
     lines.append("────── Конец прогноза ──────")
     print("\n".join(lines))

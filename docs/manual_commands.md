@@ -1,271 +1,121 @@
-# Ручные команды
+﻿# Ручные команды
 
-Справочник по всем CLI-скриптам в `scripts/`. Все скрипты используют пакет `score_predictor`,
-поэтому требуется `pip install -e .` в текущем окружении.
+Установите зависимости и пакет проекта в выбранном окружении Python.
 
-## Содержание
-
-- [Подготовка окружения](#подготовка-окружения)
-- [Локальный прогноз dev](#локальный-прогноз-dev)
-- [Тестовая БД: создание и пересоздание](#тестовая-бд-создание-и-пересоздание)
-- [Backfill истории матчей](#backfill-истории-матчей)
-- [Управление банкроллом](#управление-банкроллом)
-- [Ежедневный пайплайн вручную](#ежедневный-пайплайн-вручную)
-- [Типовые сценарии](#типовые-сценарии)
-
----
-
-## Подготовка окружения
-
-### Один раз
-
-```bash
-pip install -e .
+```powershell
+py -m pip install -r requirements.txt
+py -m pip install -e .
 ```
 
-### Назначение окружений
+## Выбор профиля
 
-| Окружение | База | Состояние |
-|-----------|------|-----------|
-| dev | локальная `DbScore_test` | используется для консольного прогноза |
-| test | `DbScore` | зарезервирована для будущей настройки |
-| prod | отдельная база | пока не настроена в рамках этого разделения |
+Ручные команды требуют `--env dev`, `--env test` или `--env prod`. Вместо прежнего `--test` указывайте `--env test`. Службы получают обязательный `SCORE_ENV` из конфигурации запуска. Если в оболочке уже задан `SCORE_ENV`, он должен совпадать с явным флагом.
 
-Старые скрипты по умолчанию читают `.env` и переключаются на `.env.test` через `--test` или `SCORE_ENV=test`, где это поддерживается. Разделы после запуска dev описывают эти исторические режимы. Их команды рассчитаны на отдельно настроенные окружения.
+| Профиль | Источник настроек | Данные и доставка |
+| --- | --- | --- |
+| DEV | Переменные процесса `SCORE_DEV_*` | Локальная `DbScore_test`, роль чтения, консоль |
+| Локальный TEST | `.env.test` в корне проекта | Локальная `DbScore` или отдельная копия прогона, консоль |
+| Серверный TEST | Файл из `SCORE_CONFIG_FILE` | Выделенная БД пилота, консоль |
+| PROD | Файл из `SCORE_CONFIG_FILE`, сервер с `SCORE_DEPLOYMENT=server` | Рабочая БД и адресаты, разрешённые политикой |
 
----
+Для каждого профиля оператор задаёт `SCORE_POLICY_FILE`. Это отдельный JSON с допустимыми ресурсами под управлением владельца стенда. Для PROD монтируйте политику только для чтения и держите секреты в отдельном файле вне Git и образа. Серверный TEST также требует `SCORE_DEPLOYMENT=server`. Не дублируйте параметры ресурсов из файлов в переменных процесса.
+
+Политика содержит `mode`, общие `resources` и при необходимости `targets`. Для обучения используется `train`, для повторяемого прогона `run:<ID>`, для подготовки его схемы `prepare:<ID>`. Цель дополняет общие ресурсы. Укажите точные `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` и идентификатор `DB_CLUSTER` для каждой разрешённой цели. Пароль `DB_PASSWORD` задаётся в профиле. Администратор стенда устанавливает защищённый признак кластера, проверяет владельца копии и выдаёт отдельные права для подготовки, приложения и обучения.
+
+Для нового стенда используйте [SQL выдачи прав](requirements/environment-roles.sql). Подготовьте отдельные непривилегированные логины без членства в других ролях. Используйте разные логины и секреты для TEST и PROD. Выполняйте скрипт от имени владельца стенда после сверки фактического сервера и назначения БД. Для PROD применяйте изменение прав по процедуре выпуска.
+
+```sh
+psql -X --dbname DbScore -v database=DbScore -v mode=test -v cluster_id=test-lab \
+  -v app_role=score_test_app -v train_role=score_test_train \
+  -v dataset_state=pending -v dataset_version=initial -f docs/requirements/environment-roles.sql
+```
+
+Для временного стенда передайте `mode=test-run`, `run_id` и `prepare_role`. Таблицы, которые разрешено пересоздавать на временной копии, должны принадлежать её роли подготовки. Для миграций, выполняемых отдельным владельцем, примените правила `ALTER DEFAULT PRIVILEGES` к этому владельцу. Для пустой схемы без проверенной истории указывайте состояние `pending`. Перевод в `clean` выполняет администратор после сверки происхождения и полноты набора. При восстановлении копии сформируйте новый признак стенда из проверенных данных развёртывания.
 
 ## Локальный прогноз dev
 
-Установите зависимости из `requirements.txt` и пакет командой `pip install -e .`. Для запуска нужны существующая локальная PostgreSQL-база `DbScore_test` и сохранённая модель Glicko Random Forest в файле `Trained models/Trained modelsrandom_forest_20260304_201754.pkl`.
-
-Скрипт подключается к `127.0.0.1:5432` как `postgres`. При необходимости задайте `SCORE_DEV_DB_USER` и `SCORE_DEV_DB_PORT` в том же сеансе PowerShell. Если PostgreSQL запрашивает пароль, введите пароль локального пользователя через скрытый запрос. Если `SCORE_DEV_DB_PASSWORD` уже задана или настроен стандартный файл паролей PostgreSQL, пропустите этот блок.
+Задайте `SCORE_DEV_DB_HOST`, `SCORE_DEV_DB_PORT`, `SCORE_DEV_DB_NAME`, `SCORE_DEV_DB_USER` и `SCORE_DEV_GLICKO_RF_MODEL_PATH` в переменных текущего процесса. Для DEV допустимы только локальный адрес и имя `DbScore_test`. Используйте выделенную роль чтения.
 
 ```powershell
-$scoreDevPassword = Read-Host 'Пароль локальной PostgreSQL' -AsSecureString
+$scoreDevPassword = Read-Host 'Пароль роли DEV' -AsSecureString
 $env:SCORE_DEV_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $scoreDevPassword).Password
-```
-
-Перед запуском установите UTF-8 для вывода Python и PowerShell. Это нужно для кириллицы и символов в прогнозе, в том числе при перенаправлении вывода.
-
-```powershell
 $env:PYTHONIOENCODING = 'utf-8'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-py scripts/dev_predict.py
+py scripts/dev_predict.py --env dev
+Remove-Item Env:SCORE_DEV_DB_PASSWORD
 ```
 
-`SCORE_DEV_DB_HOST` принимает `127.0.0.1` или `localhost`, а `SCORE_DEV_DB_NAME` допускает только `DbScore_test`. Dev использует эти параметры независимо от `SCORE_ENV` и файлов `.env` и `.env.test`.
+Скрипт выбирает последнюю календарную дату матчей по Москве и выводит прогнозы в консоль. Для расчёта нужны проверенная БД и модель.
 
-Скрипт выбирает последнюю календарную дату из `matches.start_match` по Москве и пересчитывает прогноз для каждого матча этого дня, включая сыгранные матчи и матчи с сохранённым прогнозом. Подключение открывается в режиме чтения. Сообщение с прогнозами выводится в stdout, журнал работы в stderr. Для запуска достаточно локальной БД и модели. Токены Telegram, VK и sstats не требуются.
+## Тестовый прогон
 
----
+Настройте локальный профиль на основную `DbScore` и подготовьте контрольный день матчей. Для `predict` и `full` укажите разрешённый `GLICKO_RF_MODEL_PATH`. Для `sync`, `full` и догрузки укажите одинаковый `SSTATS_BASE_URL` в профиле и политике. Для API с авторизацией задайте `SSTATS_AUTH` со значением `query` в политике, а `SSTATS_API_KEY` — в профиле. Для имитации без авторизации используйте `SSTATS_AUTH` со значением `none`.
 
-## Тестовая БД: создание и пересоздание
-
-Историческая справка для старого тестового режима. Выполняйте команды этого раздела только с конфигурацией для отдельной базы, выделенной для переинициализации. Для dev используйте существующую `DbScore_test` как есть.
-
-### `scripts/init_test_db.py`
-
-Создаёт заданную в конфигурации базу PostgreSQL и применяет ORM-схему. Требует `SCORE_ENV=test`.
-
-```bash
-# Первичное создание
-SCORE_ENV=test py scripts/init_test_db.py
-
-# Пересоздать таблицы bankroll-цикла (transactions, bets, enum transactiontype)
-# Нужно, когда меняется схема банкролла во время разработки.
-SCORE_ENV=test py scripts/init_test_db.py --recreate-bankroll-tables
+```powershell
+py scripts/manual_run.py predict --date 2026-05-17 --env test
+py scripts/manual_run.py full --date 2026-05-17 --env test
+py scripts/manual_run.py daily --date 2026-05-18 --env test
 ```
 
-Идемпотентен — повторный запуск без флага не удаляет данные.
+Черновой цикл показывает результат до отката. Связанные шаги выполняйте одной командой `full`. Для нескольких процессов, остановки, миграций или проверки расписания настройте изолированную копию с ID прогона. Команды этого прогона используют одну копию.
 
----
-
-## Backfill истории матчей
-
-### `scripts/backfill_history.py`
-
-Прогоняет `sync_matches_for_date(day)` по каждому дню диапазона. Заполняет в БД всё,
-что нужно для обучения модели:
-
-- `start_match`, `season`, команды
-- `home_goals`, `away_goals`, `winner`
-- `psch`, `pscd`, `psca` — closing odds из sstats
-- 6 полей glicko (рейтинги на момент до матча)
-
-Идемпотентен. Upsert по `match_api_id` — повторный запуск обновляет существующие
-матчи, не создаёт дубли.
-
-```bash
-# Прод
-py scripts/backfill_history.py --from 2024-08-01 --to 2025-05-31
-
-# Тест
-py scripts/backfill_history.py --from 2026-05-15 --to 2026-05-18 --test
-
-# Ускоренный (по умолчанию sleep между днями 1.5 сек)
-py scripts/backfill_history.py --from 2024-08-01 --to 2025-06-01 --sleep 0.5
+```powershell
+py scripts/manual_run.py predict --date 2026-05-17 --env test --run-id acceptance01
+py scripts/manual_run.py bets --date 2026-05-17 --env test --run-id acceptance01
+py scripts/manual_run.py settle --date 2026-05-17 --env test --run-id acceptance01
 ```
 
-**Параметры:**
+Для тестового планировщика задайте службе `SCORE_ENV=test` и `SCORE_RUN_ID`. Текущая доставка DEV и TEST выводит сообщения в консоль. Проверка закрытых каналов предусмотрена в [04_02](project/tasks/04-refactor-workflow.md#подзадачи) и [05_01](project/tasks/05-production-pilot.md#подзадачи).
 
-| Флаг | Описание | Дефолт |
-|------|----------|--------|
-| `--from YYYY-MM-DD` | первый день, включительно | required |
-| `--to YYYY-MM-DD`   | последний день, включительно | required |
-| `--sleep SECONDS`   | пауза между днями (rate-limit API) | 1.5 |
-| `--test`            | работать с тестовой БД | off |
+## Подготовка временной базы TEST
 
-**Прерывание (Ctrl-C):** уже закоммиченные дни остаются в БД, можно продолжить с дня,
-на котором остановился. Список упавших дней показывается в summary.
+Администратор стенда создаёт выделенную базу и закрепляет её ID в политике и защищённом признаке БД. Для репетиции миграций подготовьте пустую БД и отдельную копию контрольных данных. Настройте профиль на выделенную роль подготовки.
 
----
-
-## Управление банкроллом
-
-### Депозит
-
-```bash
-# Тест
-py scripts/manual_run.py deposit --amount 100000 --test
-
-# Прод
-py scripts/manual_run.py deposit --amount 100000
+```powershell
+py scripts/init_test_db.py --env test --run-id acceptance01
 ```
 
-Создаёт транзакцию `type=deposit, bet_id=NULL, amount=N`. Баланс = `SUM(transactions.amount)`.
+Обычная инициализация сохраняет данные. Пересоздание bankroll-таблиц требует флага `--recreate-bankroll-tables`, цели `prepare:<ID>` и подтверждённой принадлежности БД к этому прогону. Перед выводом копии из эксплуатации проверьте её владельца и идентификатор. Применяйте правила удаления из [AGENTS.md](../AGENTS.md#удаление-и-восстановление).
 
-### Проверить баланс
+## Догрузка и обучение
 
-Через psql:
+Догрузка V1 работает только с РПЛ (`LeagueId=235`). Коэффициенты и рейтинги Glicko поступают из sstats. Проверьте даты, внешние ID, повторы, результаты и полноту признаков. Отдельно подтвердите сохранение истории в основной TEST.
 
-```sql
-SELECT SUM(amount) AS balance FROM transactions;
+```powershell
+py scripts/backfill_history.py --from 2026-05-15 --to 2026-05-18 --env test --accept-history
 ```
 
-Или (детальный лог):
+Для обучения переключите настройки на роль чтения чистой основной TEST и укажите дату отсечения. Дата исключается из обучающей выборки. Каталог `TRAIN_OUTPUT_DIR` указывается в политике. Передайте путь к новому файлу в этом каталоге.
 
-```sql
-SELECT id, date_time, type, amount, bet_id FROM transactions ORDER BY id;
+```powershell
+py -m score_predictor.ml.experiments.glicko_rf_v2 --env test --cutoff 2026-03-03 --output artifacts/test/glicko_rf_v2_20260303.pkl
 ```
 
----
+Сверьте версию набора, число строк, дату отсечения и идентификатор артефакта в журнале. Согласуйте поставку версии модели отдельно.
 
-## Ежедневный пайплайн вручную
+## Службы и подготовка запуска на проде
 
-### `scripts/manual_run.py`
+Для API задайте профиль и разрешённые пути модели и CSV. Для `score-bot` подготовьте разрешённые БД, модель, источник матчей, идентичности бота и VK, каналы и назначение стартового сообщения согласно конфигурации. Храните рабочие токены в серверном файле настроек. Сначала подтвердите [сценарии V1](requirements/rpl-bot.md) на пилоте.
 
-Все шаги, которые в проде делает APScheduler. Полезно для отладки и точечных перезапусков.
+Перед запуском Compose укажите пути хоста в `SCORE_SERVICE_ENV_FILE`, `SCORE_SERVER_CONFIG`, `SCORE_SERVER_POLICY` и `SCORE_SERVER_MODELS`. В служебном файле задайте `SCORE_ENV`, `SCORE_DEPLOYMENT=server`, `SCORE_CONFIG_FILE=/run/score/config.env` и `SCORE_POLICY_FILE=/run/score/policy.json`. Указывайте смонтированные пути внутри контейнера в политике и файле настроек.
 
-```bash
-py scripts/manual_run.py <command> --date YYYY-MM-DD [--test]
+```sh
+docker compose config --quiet
+docker compose build score_predictor
 ```
 
-| Команда   | Что делает |
-|-----------|------------|
-| `sync`    | sstats API → upsert матчей за дату в БД (`sync_matches_for_date`) |
-| `predict` | прогнать модели на матчах за дату, записать `predicted_score` и `predict_proba` |
-| `bets`    | поставить Kelly-ставки на матчи за дату; списать с банкролла |
-| `settle`  | обновить `bet_result` и `bet_profit` для завершённых матчей; зачислить выигрыши |
-| `daily`   | сформировать и отправить дневной отчёт в Telegram (+ VK, если не `--test`) |
-| `weekly`  | еженедельный отчёт |
-| `full`    | `sync → predict → bets → settle(вчера) → daily` — одной командой |
-| `deposit` | см. предыдущий раздел; для него `--date` не нужен, нужен `--amount` |
+После приёмки пилота запуск и остановку планировщика выполняют на целевом сервере.
 
-**Примеры:**
-
-```bash
-# Полный цикл на тестовой БД для 22 июня 2026
-py scripts/manual_run.py full --date 2026-06-22 --test
-
-# Только синхронизация матчей на сегодня (без ставок)
-py scripts/manual_run.py sync --date 2026-06-23
-
-# Settle, если бот вчера не успел
-py scripts/manual_run.py settle --date 2026-06-22
+```sh
+docker compose up -d score_predictor
+docker compose ps score_predictor
+docker compose stop score_predictor
 ```
 
-Без `--test` команды используют базу из `.env`. В этом режиме `daily` отправляет пост в настроенные Telegram-канал и VK-группу.
+Для ручных расчётов на сервере передайте явный PROD и дату. При включённой публикации используйте профиль с заранее проверенными адресатами.
 
----
-
-## Типовые сценарии
-
-Исторические примеры ниже используют старые настройки. Для сценариев со сбросом или инициализацией таблиц нужна отдельная база.
-
-### A. Подготовить тестовую БД с нуля и прогнать полный цикл
-
-```bash
-# 1) Создать БД и схему
-SCORE_ENV=test py scripts/init_test_db.py
-
-# 2) Депозит
-py scripts/manual_run.py deposit --amount 100000 --test
-
-# 3) Загрузить исторические матчи (например, май 2026)
-py scripts/backfill_history.py --from 2026-05-01 --to 2026-05-31 --test --sleep 0.5
-
-# 4) Прогнать полный цикл на конкретную дату с матчами
-py scripts/manual_run.py full --date 2026-05-17 --test
-
-# 5) Проверить баланс / транзакции (psql)
-psql -d legacy_test_db -c "SELECT id, type, amount, bet_id FROM transactions ORDER BY id"
+```sh
+python scripts/manual_run.py settle --date 2026-05-17 --env prod
 ```
 
-### B. Заполнить прод-БД историей для обучения модели
-
-```bash
-# Один сезон РПЛ
-py scripts/backfill_history.py --from 2024-07-20 --to 2025-05-31
-
-# Несколько сезонов
-py scripts/backfill_history.py --from 2022-07-01 --to 2025-05-31 --sleep 1.0
-```
-
-После этого можно запускать эксперименты из [src/score_predictor/ml/experiments/](../src/score_predictor/ml/experiments/) — они читают из БД по cutoff-дате.
-
-### C. Отладить новую модель/фичу в изоляции
-
-```bash
-# 1) Сбросить bankroll-таблицы (схема могла поменяться)
-SCORE_ENV=test py scripts/init_test_db.py --recreate-bankroll-tables
-
-# 2) Депозит и backfill истории, если нужно
-py scripts/manual_run.py deposit --amount 100000 --test
-py scripts/backfill_history.py --from 2026-05-01 --to 2026-05-31 --test
-
-# 3) Прогнать predict + bets + settle на тестовых матчах
-py scripts/manual_run.py predict --date 2026-05-17 --test
-py scripts/manual_run.py bets    --date 2026-05-17 --test
-py scripts/manual_run.py settle  --date 2026-05-17 --test
-```
-
-### D. Перезалить конкретный «дырявый» день
-
-Бот падал в день матча → данные неполные. Перезапустить sync вручную:
-
-```bash
-py scripts/manual_run.py sync --date 2026-06-15
-```
-
-`sync_matches_for_date` идемпотентен — upsert обновит существующие записи
-(закрывающие коэффициенты, голы, winner).
-
-### E. Сезонный пересчёт после фикса
-
-После, например, фикса `_apply_odds_to_match` (или изменения парсинга времени) —
-просто перегнать backfill за нужный период, поля обновятся:
-
-```bash
-py scripts/backfill_history.py --from 2024-07-20 --to 2025-05-31
-```
-
----
-
-## Что НЕ делать
-
-- Не запускать `manual_run.py daily` без `--test` для отладки — пост улетит в реальный канал.
-- Не запускать `init_test_db.py` без `SCORE_ENV=test` — скрипт всё равно откажется, но не доводи.
-- Не запускать backfill за гигантский период с `--sleep 0` — API уйдёт в rate-limit, дни начнут падать.
-- Не делать `DROP TABLE` руками в проде — миграции через `DataManager/sql_scripts.txt`,
-  раздел «PENDING ON PROD».
+Проверки границ и ожидаемые отказы перечислены в [ТЗ](requirements/environment-isolation.md#приёмка).

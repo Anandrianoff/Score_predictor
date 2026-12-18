@@ -3,28 +3,20 @@ services:
     image: score_predictor
     build:
       context: .
-    restart: always
-    environment:
-      DB_PASSWORD: ${DB_PASSWORD}
-      TOKEN: ${TOKEN}
-      CHANNEL_ID: ${CHANNEL_ID}
-      ADMIN: ${ADMIN}
-      TOKEN_VK: ${TOKEN_VK}
-      VK_GROUP_ID: ${VK_GROUP_ID}
-      VK_ADMIN_ID: ${VK_ADMIN_ID}
-      TZ: Europe/Samara
-    volumes:
-      - app-data:/app/data
-    networks:
-      - bot-network
+    restart: unless-stopped
     env_file:
-      - .env
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-
-volumes:
-  app-data:
-
-networks:
-  bot-network:
-    driver: bridge
+      - path: ${SCORE_SERVICE_ENV_FILE:?Set SCORE_SERVICE_ENV_FILE}
+        format: raw
+    volumes:
+      - type: bind
+        source: ${SCORE_SERVER_CONFIG:?Set SCORE_SERVER_CONFIG}
+        target: /run/score/config.env
+        read_only: true
+      - type: bind
+        source: ${SCORE_SERVER_POLICY:?Set SCORE_SERVER_POLICY}
+        target: /run/score/policy.json
+        read_only: true
+      - type: bind
+        source: ${SCORE_SERVER_MODELS:?Set SCORE_SERVER_MODELS}
+        target: /run/score/models
+        read_only: true

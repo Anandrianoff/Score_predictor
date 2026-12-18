@@ -9,37 +9,17 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 from score_predictor.config import get_settings
 from score_predictor.data import models as DataModels
+from score_predictor.data.connection import engine, session as Session
+from score_predictor.isolation import profile
 from score_predictor.ml.features.glicko_match import build_match_features
 from score_predictor.ml.models.threshold_classifier import ThresholdRFClassifier
 from score_predictor.utils import team_stats as utils
 
 
-settings = get_settings()
-
-engine = create_engine(settings.sqlalchemy_url)
-Session = sessionmaker(engine)
-
-random_forest_model_name = str(settings.glicko_rf_model_path)
-rf_thresholds_model_name = str(settings.rf_thresholds_model_path)
-
-_LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
-_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
-formatter = logging.Formatter(_LOG_FORMAT, datefmt=_DATE_FORMAT)
-
-root_logger = logging.getLogger()
-if not root_logger.handlers:
-    logging.basicConfig(level=logging.INFO, format=_LOG_FORMAT, datefmt=_DATE_FORMAT)
-else:
-    for h in root_logger.handlers:
-        h.setFormatter(formatter)
-    root_logger.setLevel(logging.INFO)
 logger = logging.getLogger(__name__)
-home_advantage = settings.glicko_home_advantage
 
 
 def load_model(model_path):
@@ -68,13 +48,38 @@ def load_model(model_path):
     return model_artifacts
 
 
-def update_prediction(today=None):
+def prepare_prediction():
+    settings = get_settings()
+    model_path = settings.glicko_rf_model_path
+    artifacts = load_model(model_path)
+    selected = profile()
+    for key in ("scaler", "label_encoder"):
+        if artifacts.get(key) is None:
+            selected.fail("GLICKO_RF_MODEL_PATH", f"artifact is missing {key}")
+    if artifacts.get("model_name") == "glicko_rf_v2":
+        if not artifacts.get("feature_columns") or not isinstance(artifacts.get("home_advantage"), (int, float)):
+            selected.fail("GLICKO_RF_MODEL_PATH", "artifact is missing its feature contract")
+        return model_path, artifacts, None, None
+    settings.glicko_home_advantage
+    secondary_path = settings.rf_thresholds_model_path
+    secondary = load_model(secondary_path)
+    if secondary.get("scaler") is None or secondary.get("label_encoder") is None:
+        selected.fail("RF_THRESHOLDS_MODEL_PATH", "artifact is missing its scaler or encoder")
+    return model_path, artifacts, secondary_path, secondary
+
+
+def update_prediction(today=None, *, prepared=None):
     today = today or (datetime.now().strftime("%Y-%m-%d"))
-    rf_model_artifacts = load_model(random_forest_model_name)
+    random_forest_model_name, rf_model_artifacts, rf_thresholds_model_name, rf_thresholds_model_artifacts = (
+        prepared if prepared is not None else prepare_prediction()
+    )
+    if rf_model_artifacts.get("model_name") == "glicko_rf_v2":
+        return _update_glicko_rf_v2(today, rf_model_artifacts, random_forest_model_name)
+
     rf_model = rf_model_artifacts.get("model")
     rf_scaler = rf_model_artifacts.get("scaler")
     rf_label_encoder = rf_model_artifacts.get("label_encoder")
-    rf_thresholds_model_artifacts = load_model(rf_thresholds_model_name)
+    home_advantage = get_settings().glicko_home_advantage
     rft_model = rf_thresholds_model_artifacts.get("model")
     rft_scaler = rf_thresholds_model_artifacts.get("scaler")
     rft_label_encoder = rf_thresholds_model_artifacts.get("label_encoder")
@@ -128,12 +133,49 @@ def update_prediction(today=None):
             session.commit()
 
 
+def _update_glicko_rf_v2(today, artifacts, model_path):
+    model = artifacts["model"]
+    scaler = artifacts["scaler"]
+    label_encoder = artifacts["label_encoder"]
+    feature_columns = artifacts["feature_columns"]
+    rating_bonus = artifacts["home_advantage"]
+    with Session() as session:
+        for match in DataModels.get_matches_by_date(session, today):
+            ratings = (
+                match.glicko_home_rating, match.glicko_away_rating,
+                match.glicko_home_rd, match.glicko_away_rd,
+            )
+            if any(value is None for value in ratings):
+                logger.info("Skipping match %s with missing Glicko ratings", match.match_id)
+                continue
+
+            # V2 applies the home advantage before deriving rating differences and ratios.
+            features = build_match_features(match, match.glicko_home_rating + rating_bonus)
+            inputs = features[feature_columns].to_numpy(dtype=float)
+            if not np.isfinite(inputs).all():
+                logger.info("Skipping match %s with incomplete prediction features", match.match_id)
+                continue
+
+            probabilities = model.predict_proba(scaler.transform(inputs))[0]
+            best_index = int(np.argmax(probabilities))
+            outcome = label_encoder.inverse_transform([model.classes_[best_index]])[0]
+            match.predicted_score = DataModels.MatchResult[outcome]
+            match.predict_proba = float(probabilities[best_index])
+            session.add(DataModels.Predictions_all_models(
+                match_id=match.match_id,
+                is_main_model=True,
+                model_name=model_path.name,
+                predicted_result=match.predicted_score,
+            ))
+            session.commit()
+
+
 # Будет использоваться, когда в модели появится форма команд.
 def update_prediction_with_form():
     today = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
     tomorrow = (datetime.now() - timedelta(days=0)).strftime("%Y-%m-%d")
     last_year = (datetime.now() - timedelta(days=185)).strftime("%Y-%m-%d")
-    model_path = str(settings.form_model_path)
+    model_path = str(get_settings().form_model_path)
     model_artifacts = load_model(model_path)
     model = model_artifacts.get("model")
     scaler = model_artifacts.get("scaler")
@@ -145,7 +187,7 @@ def update_prediction_with_form():
         f"join teams as t_a on away_team=t_a.team_id "
         f"where start_match >= '{last_year}' order by start_match asc"
     )
-    df = pd.read_sql_query(query, engine)
+    df = pd.read_sql_query(query, engine())
     with Session() as session:
         today_matches = session.query(DataModels.Match).filter(
             DataModels.Match.start_match.between(

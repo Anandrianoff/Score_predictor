@@ -16,6 +16,9 @@ class MatchDTO:
     winner_predict: Optional[MatchResult]
     odd: Optional[float]
     winner_fact: MatchResult | None = None
+    bet_amount: float | None = None
+    bet_odds: float | None = None
+    bet_profit: float | None = None
 
 
 class MatchesResponse:
